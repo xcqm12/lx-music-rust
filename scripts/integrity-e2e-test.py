@@ -11,10 +11,12 @@ protocol（默认）—— 按应用的真实调用方式做协议联调。CHALL
      重打包证书、未签名谎报官方指纹（require_signature 开 / 关）、历史协议、
      冒号格式指纹、白名单缺失、服务器缺密钥
 
---cross-check <apk 目录> —— 对目录下每个 APK 做双重参照验证：
+--cross-check <apk 目录> —— 对 CI 构建出的每个 APK 做双重参照验证：
   ① 独立的 Python 参照实现直接解析 APK Signing Block，证书指纹必须与 Rust 一致；
-  ② 若找得到 apksigner，其输出中的证书摘要也必须与 Rust 一致（验证 CI 构建出的真实产物）。
+  ② 若找得到 apksigner，其输出中的证书摘要也必须与 Rust 一致。
   另外 bundle 与 .so 哈希必须取得到。
+
+两种模式开头都会自检 apksigner 输出解析（标签格式随 build-tools 版本而变）。
 
 用法：
   python scripts/integrity-e2e-test.py [--repo <仓库根>]
@@ -54,6 +56,13 @@ def check(name, got, expect):
     if not ok:
         failures.append(name)
         print('       expected: {}'.format(expect))
+
+
+def require(name, ok, detail=''):
+    """布尔断言"""
+    print('[{}] {}{}'.format('PASS' if ok else 'FAIL', name, ': {}'.format(detail) if detail else ''))
+    if not ok:
+        failures.append(name)
 
 
 def run(cmd, env=None, cwd=None, check_rc=True):
@@ -145,11 +154,12 @@ def protocol_tests(server, exe, base):
         return submit(cfg, payload)
 
     cfg = make_config(base)
+    parser_self_test()
     print('--- 签名有效 ---')
     check('正常流程（两条独立会话）', signed_flow(cfg), 'OK')
     shadow = signed_flow(cfg, bundle=OTHER_BUNDLE)
     check('产物未登记 · 影子模式（不拒绝）', shadow, 'OK')
-    check('产物未登记 · 影子模式响应注明未登记项', 'unlisted: bundleSha256' in shadow, True)
+    require('产物未登记 · 影子模式响应注明未登记项', 'unlisted: bundleSha256' in shadow)
 
     print('--- 签名 / nonce 伪造 ---')
     check('伪造签名', signed_flow(cfg, mutate=lambda p: p.update(sig=p['sig'][::-1])),
@@ -262,7 +272,37 @@ def reference_cert_sha256(apk_path):
     return hashlib.sha256(certificates[4:4 + u32(certificates, 0)]).hexdigest()
 
 
+def apksigner_cert_sha256_set(output):
+    """从 `apksigner verify --print-certs` 的输出提取证书 SHA-256 集合。
+
+    标签格式会随 apksigner 版本变化，已观察到两种：
+    `Signer #1 certificate …`（build-tools 34～36）与 `V2 Signer: certificate …`
+    （build-tools 37，仅 v2 签名的 APK），因此只按摘要字段匹配。
+    SourceStamp 等附加签名不是 APK 本体的签名者，跳过。
+    """
+    digests = set()
+    for line in output.splitlines():
+        if 'Stamp' in line:
+            continue
+        match = re.search(r'certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\b', line)
+        if match:
+            digests.add(match.group(1).lower())
+    return digests
+
+
+def parser_self_test():
+    """apksigner 输出解析的自检：两种标签格式都要认，附加签名要排除"""
+    print('--- apksigner 输出解析（自检）---')
+    older = 'Signer #1 certificate DN: CN=X\nSigner #1 certificate SHA-256 digest: {}\n'.format('ab' * 32)
+    newer = 'V2 Signer: certificate DN: CN=X\nV2 Signer: certificate SHA-256 digest: {}\n'.format('cd' * 32)
+    stamped = newer + 'SourceStamp Signer: certificate SHA-256 digest: {}\n'.format('ef' * 32)
+    require('旧版格式（Signer #1）', apksigner_cert_sha256_set(older) == {'ab' * 32})
+    require('build-tools 37 格式（V2 Signer:）', apksigner_cert_sha256_set(newer) == {'cd' * 32})
+    require('排除 SourceStamp 等附加签名', apksigner_cert_sha256_set(stamped) == {'cd' * 32})
+
+
 def cross_check_apks(exe, apk_dir):
+    parser_self_test()  # CI 只执行本模式，解析规则的自检不能只放在协议测试里
     apksigner = find_apksigner()
     if apksigner:
         print('apksigner: {} (version {})'.format(apksigner, run([apksigner, '--version']).strip()))
@@ -280,15 +320,16 @@ def cross_check_apks(exe, apk_dir):
             # apksigner 验证失败（非零退出）时不能让整个脚本中止：原样打印输出，该条判失败
             proc = subprocess.run([apksigner, 'verify', '--print-certs', apk], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True)
-            match = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)', proc.stdout)
-            if proc.returncode != 0 or not match:
+            digests = apksigner_cert_sha256_set(proc.stdout)
+            if proc.returncode != 0 or not digests:
                 print('--- apksigner verify --print-certs {}（退出码 {}，原始输出前 15 行）---'.format(name, proc.returncode))
                 print('\n'.join(proc.stdout.splitlines()[:15]) or '<无输出>')
                 print('---')
-            check('{} · 证书指纹与 apksigner 一致'.format(name), ours,
-                  match.group(1).lower() if match else '<apksigner 输出中没有证书摘要行>')
-        check('{} · bundle 哈希可取得'.format(name), HEX64.match(fields.get('bundleSha256', '')) is not None, True)
-        check('{} · .so 哈希可取得'.format(name), HEX64.match(fields.get('soSha256', '')) is not None, True)
+            # Rust 取首个签名者；apksigner 可能列出多个，只要求 Rust 的结果在其中
+            require('{} · 证书指纹与 apksigner 一致'.format(name), ours in digests,
+                    'apksigner 列出 {} 个签名者证书'.format(len(digests)))
+        require('{} · bundle 哈希可取得'.format(name), HEX64.match(fields.get('bundleSha256', '')) is not None)
+        require('{} · .so 哈希可取得'.format(name), HEX64.match(fields.get('soSha256', '')) is not None)
 
 
 def main():
