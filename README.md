@@ -96,7 +96,7 @@
 > 2. 同理，发布新版本前先把新版的 bundle / .so 哈希**追加**到 `allow_artifacts`。`LX_INTEGRITY_CERT_SHA256` 必须与实际签名证书一致——填错会让所有正常安装被原生层判定为重签名而自毁。
 > 3. 构建 debug 调试包时不要导出 `LX_INTEGRITY_*` 环境变量：debug 签名的证书与发布证书不同，原生层会按重签名处理。
 
-> 🧪 **自动化测试**：`.github/workflows/integrity-tests.yml` 在功能分支上运行单元测试、协议 E2E（`scripts/integrity-e2e-test.py`）、ESLint 与完整 release 构建，并用 `apksigner` 交叉验证 Rust 解析出的证书指纹。
+> 🧪 **自动化测试**：`.github/workflows/integrity-tests.yml` 在功能分支上运行单元测试、协议 E2E（`scripts/integrity-e2e-test.py`）、改动文件的 ESLint 与完整 release 构建，并对构建产物做双重参照验证：证书指纹解析必须与独立的 Python 参照实现、`apksigner` 均一致。
 
 ### Rust 核心模块
 

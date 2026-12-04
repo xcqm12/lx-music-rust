@@ -11,8 +11,10 @@ protocol（默认）—— 按应用的真实调用方式做协议联调。CHALL
      重打包证书、未签名谎报官方指纹（require_signature 开 / 关）、历史协议、
      冒号格式指纹、白名单缺失、服务器缺密钥
 
---cross-check <apk 目录> —— 对目录下每个 APK，用 apksigner 与 Rust 解析器分别取
-证书指纹，二者必须一致；bundle 与 .so 哈希必须取得到（验证 CI 构建出的真实产物）。
+--cross-check <apk 目录> —— 对目录下每个 APK 做双重参照验证：
+  ① 独立的 Python 参照实现直接解析 APK Signing Block，证书指纹必须与 Rust 一致；
+  ② 若找得到 apksigner，其输出中的证书摘要也必须与 Rust 一致（验证 CI 构建出的真实产物）。
+  另外 bundle 与 .so 哈希必须取得到。
 
 用法：
   python scripts/integrity-e2e-test.py [--repo <仓库根>]
@@ -192,6 +194,7 @@ def protocol_tests(server, exe, base):
 
 
 def find_apksigner():
+    """定位 apksigner：优先环境变量 APKSIGNER，其次 ANDROID_HOME / ~/Android/Sdk 下版本最高的 build-tools"""
     explicit = os.environ.get('APKSIGNER')
     if explicit:
         return explicit
@@ -201,26 +204,89 @@ def find_apksigner():
         if root and os.path.isdir(os.path.join(root, 'build-tools')):
             candidates += glob.glob(os.path.join(root, 'build-tools', '*', 'apksigner*'))
     candidates = [c for c in candidates if os.path.splitext(c)[1] in ('', '.bat', '.exe')]
-    return max(candidates, key=lambda p: [int(x) if x.isdigit() else 0 for x in
-                                          re.split(r'[\\/]', p)[-2].split('.')]) if candidates else None
+    if not candidates:
+        return None
+
+    def version(path):
+        folder = re.split(r'[\\/]', path)[-2]
+        return [int(x) if x.isdigit() else 0 for x in folder.split('.')]
+
+    return max(candidates, key=version)
+
+
+def reference_cert_sha256(apk_path):
+    """独立于 Rust 的参照实现：直接解析 APK Signing Block（v3 优先、其次 v2），
+    取首个签名者首个证书 DER 的 SHA-256。与 Rust 侧互为印证，不依赖 apksigner。"""
+    def u32(buf, offset):
+        return int.from_bytes(buf[offset:offset + 4], 'little')
+
+    with open(apk_path, 'rb') as handle:
+        size = handle.seek(0, os.SEEK_END)
+        tail_len = min(size, 22 + 65535)
+        handle.seek(size - tail_len)
+        tail = handle.read(tail_len)
+        # 从尾部向前找 EOCD：注释长度必须恰好延伸到文件末尾
+        eocd = tail_len - 22
+        while eocd >= 0 and not (tail[eocd:eocd + 4] == b'PK\x05\x06'
+                                 and int.from_bytes(tail[eocd + 20:eocd + 22], 'little') == tail_len - eocd - 22):
+            eocd -= 1
+        if eocd < 0:
+            return None
+        cd_offset = int.from_bytes(tail[eocd + 16:eocd + 20], 'little')
+        if cd_offset < 32:
+            return None
+        handle.seek(cd_offset - 24)
+        footer = handle.read(24)
+        if footer[8:] != b'APK Sig Block 42':
+            return None
+        block_size = int.from_bytes(footer[:8], 'little')
+        handle.seek(cd_offset - block_size - 8)  # 块首 u64
+        if int.from_bytes(handle.read(8), 'little') != block_size:
+            return None
+        pairs = handle.read(block_size - 24)
+
+    values = {}
+    pos = 0
+    while pos + 12 <= len(pairs):
+        pair_size = int.from_bytes(pairs[pos:pos + 8], 'little')
+        if pair_size < 4 or pos + 8 + pair_size > len(pairs):
+            return None
+        values[u32(pairs, pos + 8)] = pairs[pos + 12:pos + 8 + pair_size]
+        pos += 8 + pair_size
+    signers = values.get(0xf05368c0) or values.get(0x7109871a)  # v3 优先，其次 v2
+    if not signers:
+        return None
+    signer = signers[8:8 + u32(signers, 4)]  # [总长][signer 长][signer …]
+    signed = signer[4:4 + u32(signer, 0)]  # [长][signed_data][签名 …]
+    certificates = signed[4 + u32(signed, 0) + 4:]  # 跳过 digests 与 certificates 的长度前缀
+    return hashlib.sha256(certificates[4:4 + u32(certificates, 0)]).hexdigest()
 
 
 def cross_check_apks(exe, apk_dir):
     apksigner = find_apksigner()
-    if not apksigner:
-        raise SystemExit('apksigner not found: set APKSIGNER or ANDROID_HOME')
+    if apksigner:
+        print('apksigner: {} (version {})'.format(apksigner, run([apksigner, '--version']).strip()))
+    else:
+        print('apksigner: 未找到（可设置 APKSIGNER 或 ANDROID_HOME）—— 仅与独立 Python 参照实现比对')
     apks = sorted(glob.glob(os.path.join(apk_dir, '**', '*.apk'), recursive=True))
     if not apks:
         raise SystemExit('no .apk under {}'.format(apk_dir))
     for apk in apks:
         name = os.path.basename(apk)
-        certs = run([apksigner, 'verify', '--print-certs', apk])
-        match = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)', certs)
-        out = run([exe, apk])
-        fields = dict(re.findall(r'^(certSha256|bundleSha256|soSha256)\s*=\s*(\S+)', out, re.M))
-        reference = match.group(1).lower() if match else ''
+        fields = dict(re.findall(r'^(certSha256|bundleSha256|soSha256)\s*=\s*(\S+)', run([exe, apk]), re.M))
         ours = fields.get('certSha256', '').replace(':', '').lower()
-        check('{} · 证书指纹与 apksigner 一致'.format(name), ours, reference)
+        check('{} · 证书指纹与独立 Python 参照实现一致'.format(name), ours, reference_cert_sha256(apk) or '')
+        if apksigner:
+            # apksigner 验证失败（非零退出）时不能让整个脚本中止：原样打印输出，该条判失败
+            proc = subprocess.run([apksigner, 'verify', '--print-certs', apk], stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True)
+            match = re.search(r'Signer #1 certificate SHA-256 digest: ([0-9a-fA-F]+)', proc.stdout)
+            if proc.returncode != 0 or not match:
+                print('--- apksigner verify --print-certs {}（退出码 {}，原始输出前 15 行）---'.format(name, proc.returncode))
+                print('\n'.join(proc.stdout.splitlines()[:15]) or '<无输出>')
+                print('---')
+            check('{} · 证书指纹与 apksigner 一致'.format(name), ours,
+                  match.group(1).lower() if match else '<apksigner 输出中没有证书摘要行>')
         check('{} · bundle 哈希可取得'.format(name), HEX64.match(fields.get('bundleSha256', '')) is not None, True)
         check('{} · .so 哈希可取得'.format(name), HEX64.match(fields.get('soSha256', '')) is not None, True)
 

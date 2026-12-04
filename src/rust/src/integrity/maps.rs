@@ -25,8 +25,9 @@ pub(super) fn base_apk() -> Option<String> {
 
 /// 自身原生库在 APK 内的候选条目（按命中优先级）：
 /// 1. 已解压到文件系统加载（extractNativeLibs=true）时，由映射路径里的 lib/<abi>/ 段确定 ABI；
-/// 2. 否则（直接从 APK 内加载，映射名是 base.apk）按进程位宽给候选，
-///    发布包只带 ARM 双架构，64 位进程取 arm64-v8a、32 位取 armeabi-v7a。
+/// 2. 否则（直接从 APK 内加载，映射名是 base.apk）先试与进程位宽一致的 ABI，
+///    再试其余 ABI。运行时只有位宽一致的库可能被加载，多出的候选只在
+///    离线校验工具分析别的位宽的 APK 时才会命中。
 pub(super) fn self_so_entries() -> Vec<String> {
     let mut entries = Vec::new();
     if let Some(loaded) = mapped_path(SO_NAME) {
@@ -34,12 +35,12 @@ pub(super) fn self_so_entries() -> Vec<String> {
             entries.push(format!("lib/{abi}/{SO_NAME}"));
         }
     }
-    let abis: &[&str] = if std::mem::size_of::<usize>() == 8 {
-        &["arm64-v8a", "x86_64"]
+    let (same_width, other_width): (&[&str], &[&str]) = if std::mem::size_of::<usize>() == 8 {
+        (&["arm64-v8a", "x86_64"], &["armeabi-v7a", "x86"])
     } else {
-        &["armeabi-v7a", "x86"]
+        (&["armeabi-v7a", "x86"], &["arm64-v8a", "x86_64"])
     };
-    for abi in abis {
+    for abi in same_width.iter().chain(other_width) {
         let entry = format!("lib/{abi}/{SO_NAME}");
         if !entries.contains(&entry) {
             entries.push(entry);
@@ -84,11 +85,19 @@ mod tests {
     #[test]
     fn self_so_entries_are_well_formed_and_ordered() {
         let entries = self_so_entries();
-        // 没有映射提示时，首位候选必须与进程位宽一致
-        let first = if std::mem::size_of::<usize>() == 8 { "arm64-v8a" } else { "armeabi-v7a" };
-        assert_eq!(entries[0], format!("lib/{first}/{SO_NAME}"));
-        assert!(entries.iter().all(|e| e.ends_with(SO_NAME) && e.starts_with("lib/")));
-        assert!(entries.len() >= 2);
+        assert!(entries.iter().all(|e| e.starts_with("lib/") && e.ends_with(SO_NAME)));
+        // 开发机 / CI 上没有 liblx_music_core.so 的映射提示：候选恰为四个 ABI，
+        // 与进程位宽一致的排前面
+        if mapped_path(SO_NAME).is_none() {
+            let first = if std::mem::size_of::<usize>() == 8 { "arm64-v8a" } else { "armeabi-v7a" };
+            assert_eq!(entries[0], format!("lib/{first}/{SO_NAME}"));
+            assert_eq!(entries.len(), 4);
+        }
+        // 任何情况下都互不重复
+        let mut unique = entries.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), entries.len());
     }
 
     #[test]

@@ -32,7 +32,7 @@ const parseSnapshot = (raw: string): Snapshot | null => {
   }
 }
 
-const sendToIntegrityServer = (config: NonNullable<RelayConfig>, payload: string) => {
+const sendToIntegrityServer = async(config: NonNullable<RelayConfig>, payload: string) => {
   return reportViaSsh({
     host: config.host,
     port: config.port,
