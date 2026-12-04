@@ -46,6 +46,8 @@ const NETWORK_REJECTION_PATTERNS = [
   'Aborted',
   'timed out',
   'timeout',
+  // 数据同步服务连接失败（服务端离线/地址失效），与网络类错误同为常态（issue #19）
+  'Connect service failed',
 ]
 
 const isNetworkRejection = (text: string) => NETWORK_REJECTION_PATTERNS.some(p => text.includes(p))

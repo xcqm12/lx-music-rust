@@ -289,6 +289,17 @@ object Diagnostics {
       var maxTs = lastTs
       for (info in reasons) {
         if (info.timestamp <= lastTs) continue
+        val description = info.description
+        // 良性退出不落盘为崩溃（issue #19）：用户主动退出（EXIT_SELF/USER_REQUESTED/USER_STOPPED）
+        // 与升级安装导致的进程终止（killDueToPackageUpdate）属正常生命周期，记为崩溃只会制造噪音
+        val benign = info.reason == ApplicationExitInfo.REASON_EXIT_SELF ||
+          info.reason == ApplicationExitInfo.REASON_USER_REQUESTED ||
+          info.reason == ApplicationExitInfo.REASON_USER_STOPPED ||
+          (!description.isNullOrEmpty() && description.contains("killDueToPackageUpdate"))
+        if (benign) {
+          if (info.timestamp > maxTs) maxTs = info.timestamp
+          continue
+        }
         val reason = when (info.reason) {
           ApplicationExitInfo.REASON_ANR -> "ANR"
           ApplicationExitInfo.REASON_CRASH -> "CRASH"
@@ -306,7 +317,6 @@ object Diagnostics {
           append("[time] ").append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(info.timestamp))).append('\n')
           append("[importance] ").append(info.importance).append('\n')
           append("[rss] ").append(info.rss / 1024 / 1024).append("MB pss=").append(info.pss / 1024 / 1024).append("MB\n")
-          val description = info.description
           if (!description.isNullOrEmpty()) append("[description] ").append(description).append('\n')
           try {
             info.traceInputStream?.use { input ->
