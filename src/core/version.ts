@@ -6,10 +6,11 @@ import { getIgnoreVersion, getIgnoreVersionFailTipTime, saveIgnoreVersion, saveI
 import { showVersionModal } from '@/navigation'
 import { Navigation } from 'react-native-navigation'
 import { toast } from '@/utils/tools'
+import { versionCode as localVersionCode } from '../../package.json'
 
 const localVersionInfo = {
-  version: '1.9.7',
-  desc: '修复无损音乐播放被响应上限误伤（issue #17）+ 上报标题可分诊。\n\n【修复】\n- 单响应上限按类型分流：文本/JSON 维持 8MB（防 OOM），二进制（音频/歌词）放宽到 64MB——FLAC/Hi-Res 单文件 20MB+ 属合法音频，不再被误判为异常响应，无损播放恢复\n- 补齐二进制路径读后校验（此前仅声明长度检查）\n- 手动上传仅含运行信息时，issue 标题改为「仅运行记录（无 ERROR/崩溃详情）」，便于分诊（替代含糊的「未知错误」）',
+  version: '1.9.4',
+  desc: '同步上游 lx-music-mobile v1.9.4，正式版版本号自此与上游保持一致（fork 自身的修复以预览版发布）。\n\n【同步上游】\n- 修复某些歌词时间标签解析错误的问题\n- 默认禁用音频卸载，修复音频卸载开关在启动后被重置的问题\n- 修复 wy 歌单无法加载等网易源接口问题\n\n【包含此前预览版（1.9.4~1.9.7）全部修复】\n- 车机（Android 6+）深度适配：低内存渲染优化、2G 内存车机搜索加固、切换主题闪退修复、错误/崩溃/ANR 日志收集与自动上报治理\n- 无损音乐误伤修复：单响应上限按类型分流（文本 8MB / 二进制 64MB）',
   history: [
     {
       version: '1.9.6',
@@ -18,10 +19,6 @@ const localVersionInfo = {
     {
       version: '1.9.5',
       desc: '车机搜索闪退彻底修复（歌单搜索与搜索联想词）+ 自动错误上报误报治理。\n\n【修复】\n- 搜索歌单闪退：歌单结果列表关闭 RN Android 原生裁剪（与歌曲搜索一致），快速替换列表不再触发原生崩溃\n- 搜索联想词列表关闭原生裁剪：修复搜索框打字阶段即闪退的问题\n- 自动上报误报治理：日志仅含运行信息（启动/内存调度面包屑）时不再自动上报“未知错误”，手动上传不受影响\n- memory.trim 面包屑仅在系统确认低内存时记录，1G 车机调度噪音不再写入日志\n\n【优化】\n- 歌单「全部音源」搜索在低内存车机改串行请求，降低内存峰值（与歌曲搜索一致）\n- 歌单搜索增加面包屑（来源/页数/结果数），崩溃后可定位最后操作',
-    },
-    {
-      version: '1.9.4',
-      desc: '车机（Android 6 及以上）适配与稳定性修复：修复 2G 内存车机搜索闪退、切换主题闪退，错误日志改走 443 HTTPS 中转。\n\n【优化】\n- 主题背景图降采样/转 JPEG，低内存车机自动关闭背景模糊\n- 搜索加固：关闭列表裁剪、限制单次响应 8MB、低内存串行多源搜索、封面按视图降采样并释放图片缓存\n- 新增错误/崩溃/ANR 日志收集：操作面包屑、主线程看门狗、退出原因、未处理 Promise\n\n【修复】\n- 2G 内存车机搜索音乐时闪退/崩溃\n- 切换主题闪退：主题数据校验回退 + 页面级错误边界 + 监听器泄漏修复\n- 中转反馈“上传失败”：新增 443 HTTPS 中转优先，SSH/直连兜底，限流友好提示，上报附带内存信息',
     },
     {
       version: '1.9.3',
@@ -62,7 +59,7 @@ export const checkUpdate = async() => {
   versionActions.setVersionInfo({ status: 'checking' })
   let versionInfo: InitState['versionInfo'] = { ...versionState.versionInfo }
   try {
-    const { version: remoteVersion, desc, history } = await getVersionInfo()
+    const { version: remoteVersion, versionCode: remoteVersionCode, desc, history } = await getVersionInfo()
     versionInfo.newVersion = {
       version: remoteVersion,
       desc,
@@ -83,7 +80,12 @@ export const checkUpdate = async() => {
   } else {
     versionInfo.status = 'idle'
     versionInfo.isUnknown = false
-    if (compareVer(versionInfo.version, versionInfo.newVersion.version) != -1) {
+    // 正式版版本号与上游对齐后，字符串可能相对旧预览版回退（如 1.9.4 < 1.9.7），
+    // 因此以 versionCode 判定更新；远端未提供 versionCode 时回退到版本号比较
+    const isRemoteNewer = remoteVersionCode != null
+      ? remoteVersionCode > localVersionCode
+      : compareVer(versionInfo.version, versionInfo.newVersion.version) == -1
+    if (!isRemoteNewer) {
       versionInfo.isLatest = true
       versionInfo.newVersion = { ...localVersionInfo }
     }

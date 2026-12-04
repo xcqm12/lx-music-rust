@@ -6,6 +6,20 @@ Project versioning adheres to [Semantic Versioning](http://semver.org/).
 Commit convention is based on [Conventional Commits](http://conventionalcommits.org/).
 Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 
+## [1.9.4](https://github.com/xcqm12/lx-music-rust/compare/v1.9.3...v1.9.4) - 2026-12-04
+
+同步上游 lx-music-mobile v1.9.4，正式版版本号自此与上游保持一致（fork 自身的修复以预览版发布，此前预览版 1.9.4~1.9.7 的全部修复包含在本版中）。
+
+### 同步上游
+
+- **歌词解析**：修复某些歌词时间标签解析错误的问题（LyricPlayer）
+- **音频卸载**：默认禁用音频卸载，修复音频卸载开关在启动后被重置的问题（上游 #1225）
+- **网易源**：修复 wy 歌单无法加载等接口问题
+
+### 应用内更新
+
+- **更新检查增加 versionCode 比较**：版本号字符串与上游对齐后可能相对旧预览版回退（1.9.4 < 1.9.7），改为以 versionCode 判定更新，存量预览版用户仍能收到正式版更新提示
+
 ## [1.9.7](https://github.com/xcqm12/lx-music-rust/compare/v1.9.6...v1.9.7) - 2026-11-27
 
 修复无损音乐播放被响应上限误伤（#17）+ 上报标题可分诊（#18）。

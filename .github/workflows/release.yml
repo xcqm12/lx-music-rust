@@ -239,7 +239,19 @@ jobs:
           PACKAGE_VERSION=$(node -p "require('./package.json').version")
           echo "PACKAGE_VERSION=$PACKAGE_VERSION" >> $GITHUB_ENV
 
+      # 正式版 tag/Release 已存在时（如重复 push、预览版流程），跳过发布避免覆盖；
+      # APK 仍会作为 Artifact 上传，供手动发布预览版使用（issue #4）
+      - name: Check release exists
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "v${PACKAGE_VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v${PACKAGE_VERSION} already exists, will skip publishing"
+            echo "RELEASE_EXISTS=true" >> $GITHUB_ENV
+          fi
+
       - name: Release
+        if: env.RELEASE_EXISTS != 'true'
         uses: softprops/action-gh-release@v2.0.8
         with:
           body_path: ./publish/changeLog.md
