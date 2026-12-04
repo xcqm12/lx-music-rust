@@ -16,6 +16,7 @@ pub mod lyric;
 pub mod sources;
 pub mod audio_decoder;
 pub mod audio_output;
+pub mod integrity;
 
 #[cfg(feature = "js-engine")]
 pub mod js_engine;

@@ -37,6 +37,7 @@ import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.Session;
 
 import cn.toside.music.mobile.AppIntegrity;
+import cn.toside.music.mobile.RustBridge;
 import cn.toside.music.mobile.BuildConfig;
 import cn.toside.music.mobile.Diagnostics;
 
@@ -572,6 +573,67 @@ public class UtilsModule extends ReactContextBaseJavaModule {
   @ReactMethod
   public void selfDestruct() {
     AppIntegrity.INSTANCE.selfDestruct(getReactApplicationContext());
+  }
+
+  /**
+   * Rust 层运行时快照（证书/bundle/.so 哈希 JSON）。debug 构建或原生库不可用
+   * 时返回空串，调用方据此跳过挑战-响应校验（fail-open）。
+   */
+  @ReactMethod
+  public void getRuntimeSnapshot(Promise promise) {
+    if (BuildConfig.DEBUG) {
+      promise.resolve("");
+      return;
+    }
+    try {
+      if (!RustBridge.INSTANCE.isAvailable()) {
+        promise.resolve("");
+        return;
+      }
+      promise.resolve(RustBridge.INSTANCE.runtimeSnapshot());
+    } catch (Throwable t) {
+      promise.resolve("");
+    }
+  }
+
+  /**
+   * 挑战-响应签名：对服务器下发的一次性 nonce 计算 HMAC。返回空串表示
+   * 构建期未注入密钥（调用方回退为不签名的历史协议）。
+   */
+  @ReactMethod
+  public void signIntegrityPayload(String nonce, Promise promise) {
+    if (BuildConfig.DEBUG) {
+      promise.resolve("");
+      return;
+    }
+    try {
+      if (!RustBridge.INSTANCE.isAvailable()) {
+        promise.resolve("");
+        return;
+      }
+      promise.resolve(RustBridge.INSTANCE.runtimeSign(nonce == null ? "" : nonce));
+    } catch (Throwable t) {
+      promise.resolve("");
+    }
+  }
+
+  /**
+   * 服务器判负后的本地复核入口（Rust 层比对运行时快照并排程自毁）。返回是否已受理；
+   * debug 构建或原生库不可用时返回 false，调用方仍走即时自毁。
+   */
+  @ReactMethod
+  public void acceptIntegrityVerdict(String denied, Promise promise) {
+    if (BuildConfig.DEBUG) {
+      promise.resolve(false);
+      return;
+    }
+    try {
+      boolean accepted = RustBridge.INSTANCE.isAvailable()
+          && RustBridge.INSTANCE.runtimeAcceptVerdict(denied == null ? "" : denied);
+      promise.resolve(accepted);
+    } catch (Throwable t) {
+      promise.resolve(false);
+    }
   }
 }
 

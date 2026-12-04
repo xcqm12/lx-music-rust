@@ -173,6 +173,27 @@ export const getSigningCertSha256 = async(): Promise<string> => {
   return UtilsModule.getSigningCertSha256()
 }
 
+/** Rust 层运行时快照 JSON（certSha256/bundleSha256/soSha256）；不可用时返回空串 */
+export const getRuntimeSnapshot = async(): Promise<string> => {
+  return UtilsModule.getRuntimeSnapshot()
+}
+
+/**
+ * 挑战-响应签名：对服务器下发的 nonce 计算 HMAC（Rust 层完成，JS 只传话）。
+ * 空串 = 构建期未注入密钥（回退为不签名的历史协议）。
+ */
+export const signIntegrityPayload = async(nonce: string): Promise<string> => {
+  return UtilsModule.signIntegrityPayload(nonce)
+}
+
+/**
+ * 服务器判负后的本地复核：Rust 层比对运行时快照并排程自毁（延迟 + 复核），
+ * 即使 JS 侧的即时自毁被 patch 掉仍会生效。返回是否已受理。
+ */
+export const acceptIntegrityVerdict = async(denied: string): Promise<boolean> => {
+  return UtilsModule.acceptIntegrityVerdict(denied)
+}
+
 /** 服务器端二次校验判负后的自毁入口（清空应用数据并退出，debug 构建拒绝执行） */
 export const selfDestruct = (): void => {
   UtilsModule.selfDestruct()

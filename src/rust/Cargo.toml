@@ -27,6 +27,9 @@ chrono = "0.4"
 url = "2.5"
 regex = "1.10"
 
+# 纯 Rust 的 DEFLATE 解压（读取 APK 内压缩的 JS bundle 做 integrity 自检）
+miniz_oxide = "0.8"
+
 # Symphonia audio decoding engine
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "aac", "flac", "isomp4", "wav", "pcm"] }
 

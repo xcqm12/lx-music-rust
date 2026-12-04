@@ -1,0 +1,149 @@
+name: Integrity tests
+
+# 防重打包校验（src/rust/src/integrity）的自动化测试，在功能分支上即可运行：
+#   rust     —— 单元测试：ZIP / 签名块解析、证书指纹提取、HMAC
+#   e2e      —— 协议联调：Rust 挑战-响应签名 ↔ scripts/integrity-verify-server.py
+#   lint     —— ESLint（与 build-test.yml 同口径）
+#   android  —— 完整构建 release APK（cargo ndk + gradle，不签名发布），并用 apksigner
+#               交叉验证 Rust 解析出的证书指纹与平台工具一致
+# main / beta 的推送由 release.yml / beta-pack.yml 负责，不在此重复。
+
+on:
+  push:
+    branches-ignore:
+      - main
+      - beta
+    paths:
+      - "src/rust/**"
+      - "android/app/src/main/java/**"
+      - "src/utils/integrityCheck.ts"
+      - "src/utils/nativeModules/utils.ts"
+      - "scripts/integrity-e2e-test.py"
+      - "scripts/integrity-verify-server.py"
+      - "scripts/gen-integrity-key.mjs"
+      - ".github/workflows/integrity-tests.yml"
+  pull_request:
+    paths:
+      - "src/rust/**"
+      - "android/app/src/main/java/**"
+      - "src/utils/integrityCheck.ts"
+      - "src/utils/nativeModules/utils.ts"
+      - "scripts/integrity-e2e-test.py"
+      - "scripts/integrity-verify-server.py"
+      - "scripts/gen-integrity-key.mjs"
+      - ".github/workflows/integrity-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integrity-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src/rust/Cargo.lock') }}
+
+      - name: Run integrity unit tests
+        working-directory: src/rust
+        run: cargo test --lib integrity
+
+  e2e:
+    name: Challenge-response E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            src/rust/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src/rust/Cargo.lock') }}
+
+      - name: Run protocol E2E (Rust signer vs. reference server)
+        run: python3 scripts/integrity-e2e-test.py
+
+  lint:
+    name: ESLint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Dependencies
+        run: npm ci
+
+      - name: Eslint check
+        run: npm run lint
+
+  android:
+    name: Android build + apksigner cross-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out git repository
+        uses: actions/checkout@v4
+
+      - name: Setup Env
+        uses: ./.github/actions/setup
+
+      # 与 release.yml 的 Build Packages 一致，但不带签名 secrets、不发布：
+      # 只验证 Rust 交叉编译、Kotlin/Java 编译、JS 打包与链接整条链路
+      - name: Build Rust core and release APK
+        env:
+          DISABLE_SVG: 1
+          GRADLE_OPTS: "-Xmx6144m -XX:MaxMetaspaceSize=2048m"
+          NDK_VERSION: "26.1.10909125"
+        shell: bash
+        run: |
+          export ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            echo "NDK ${NDK_VERSION} not preinstalled on runner, installing via sdkmanager..."
+            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
+          fi
+          cargo install cargo-ndk
+
+          # 发布包编译的是 src/rust（JNI 符号对应 Kotlin 的 RustBridge）
+          cd src/rust
+          cargo ndk -t armeabi-v7a -t arm64-v8a -o ../../android/app/src/main/jniLibs build --release
+
+          cd ../../android
+          chmod +x gradlew
+          # 无签名 secrets：build.gradle 回退 debug.keystore，仅用于验证构建
+          ./gradlew assembleRelease --no-daemon
+
+      - name: Cross-check certificate parsing against apksigner
+        shell: bash
+        run: python3 scripts/integrity-e2e-test.py --cross-check android/app/build/outputs/apk/release

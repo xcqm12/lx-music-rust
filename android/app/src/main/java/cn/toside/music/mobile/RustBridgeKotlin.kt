@@ -210,6 +210,34 @@ object RustBridge {
     external fun playerClearPlaylist()
 
     // ========================================================================
+    // Integrity (防重打包校验，实现在 .so 内部，见 src/rust/src/integrity)
+    // ========================================================================
+
+    /**
+     * 本地签名校验：在 .so 内解析 base.apk 的签名块，与构建期注入的证书指纹比对。
+     * @return 0 = 通过；1 = 判定被重签名；2 = 原生层未注入指纹或取不到指纹（回退 Kotlin 旧校验）
+     */
+    external fun runtimeCheck(): Int
+
+    /**
+     * 运行时快照 JSON：{"certSha256","bundleSha256","soSha256"}，缺失为空串。
+     * 供服务器端比对发布物白名单。
+     */
+    external fun runtimeSnapshot(): String
+
+    /**
+     * 挑战-响应签名：HMAC-SHA256(key, "lx-integrity-v2|cert|bundle|so|nonce")。
+     * @return 十六进制签名；空串 = 构建期未注入密钥（回退历史协议）
+     */
+    external fun runtimeSign(nonce: String): String
+
+    /**
+     * 服务器判负后的本地复核：被否认的条目与运行时快照一致时返回 true 并排程自毁
+     * （随机延迟 + 复核），与 JS 侧的即时自毁互为冗余。
+     */
+    external fun runtimeAcceptVerdict(denied: String): Boolean
+
+    // ========================================================================
     // Lyric Functions
     // ========================================================================
 

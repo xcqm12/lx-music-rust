@@ -43,6 +43,10 @@ jobs:
           DISABLE_SVG: 1
           GRADLE_OPTS: "-Xmx6144m -XX:MaxMetaspaceSize=2048m"
           NDK_VERSION: "26.1.10909125"
+          # 防重打包校验（可选 secrets）：注入发布证书指纹与挑战-响应密钥到 Rust 核心。
+          # 未设置时原生层视为未配置、Kotlin 侧回退旧的签名校验（见 README「防重打包自毁」）
+          LX_INTEGRITY_CERT_SHA256: ${{ secrets.LX_INTEGRITY_CERT_SHA256 }}
+          LX_INTEGRITY_HMAC_KEY: ${{ secrets.LX_INTEGRITY_HMAC_KEY }}
         shell: bash
         run: |
           export ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}

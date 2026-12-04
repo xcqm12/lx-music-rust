@@ -129,6 +129,8 @@ pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_initEngine(
     _class: JClass,
 ) -> jboolean {
     ffi_guard_value!(false as jboolean, {
+        // 热路径巡检：正常安装下仅为一次缓存的原子读（见 crate::integrity::enforce）
+        crate::integrity::enforce();
         init_engines();
         true as jboolean
     })
@@ -192,6 +194,7 @@ pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_searchMusic(
     keyword: JString,
 ) -> jstring {
     ffi_guard!(env, "Error: panic in searchMusic", {
+        crate::integrity::enforce();
         #[cfg(feature = "js-engine")]
         {
             let id: String = env.get_string(&source_id).unwrap().into();
@@ -384,6 +387,7 @@ pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_playerPlay(
     _class: JClass,
 ) {
     ffi_guard_void!({
+        crate::integrity::enforce();
         if let Some(player) = get_player().as_mut() {
             player.play();
         }
@@ -938,5 +942,59 @@ pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_audioIsPlaying(
         } else {
             false as jboolean
         }
+    })
+}
+
+// ============================================================================
+// Integrity (防重打包校验；逻辑在 crate::integrity，判定不出 .so)
+// ============================================================================
+
+/// 本地签名校验结果码：0 = 通过；1 = 判定被重签名；2 = 原生层未配置或取不到指纹
+/// （调用方对 2 回退 Kotlin 旧校验，未注入指纹的构建仍有兜底防护）
+#[no_mangle]
+pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_runtimeCheck(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    ffi_guard_value!(crate::integrity::CODE_UNCONFIGURED, crate::integrity::verdict_code())
+}
+
+/// 运行时快照 JSON：{"certSha256","bundleSha256","soSha256"}，取不到的字段为空串
+#[no_mangle]
+pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_runtimeSnapshot(
+    mut env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    ffi_guard!(env, "", {
+        env.new_string(crate::integrity::snapshot_json()).unwrap().into_raw()
+    })
+}
+
+/// 挑战-响应签名：HMAC-SHA256(key, "lx-integrity-v2|cert|bundle|so|nonce")；
+/// 空串 = 构建期未注入密钥（调用方回退为不签名的历史协议）
+#[no_mangle]
+pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_runtimeSign(
+    mut env: JNIEnv,
+    _class: JClass,
+    nonce: JString,
+) -> jstring {
+    ffi_guard!(env, "", {
+        let nonce: String = env.get_string(&nonce).unwrap().into();
+        let signature = crate::integrity::sign(&nonce).unwrap_or_default();
+        env.new_string(signature).unwrap().into_raw()
+    })
+}
+
+/// 服务器判负后的本地复核：被否认的条目与运行时快照一致时返回 true 并排程自毁
+/// （随机延迟 + 复核），与 JS 侧的即时自毁互为冗余
+#[no_mangle]
+pub extern "system" fn Java_cn_toside_music_mobile_RustBridge_runtimeAcceptVerdict(
+    mut env: JNIEnv,
+    _class: JClass,
+    denied: JString,
+) -> jboolean {
+    ffi_guard_value!(false as jboolean, {
+        let denied: String = env.get_string(&denied).unwrap().into();
+        crate::integrity::accept_verdict(&denied) as jboolean
     })
 }

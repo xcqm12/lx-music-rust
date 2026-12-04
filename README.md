@@ -53,7 +53,7 @@
 - **JNI 桥接**：通过 Rust FFI 与 Android Kotlin 层交互，使用 TurboModule 暴露接口给 React Native
 - **安全文本**：SafeText 组件强制字符串化文本内容，规避 RN Text 组件校验报错
 - **ESLint 规则**：配置 `react-native/no-raw-text` 规则，从开发阶段杜绝文本渲染错误
-- **车机加固**：错误日志自动上报 GitHub Issues（SSH 中转优先/直连兜底）、原生崩溃同步落盘（CrashSaver）、防重打包自毁（签名校验）
+- **车机加固**：错误日志自动上报 GitHub Issues（SSH 中转优先/直连兜底）、原生崩溃同步落盘（CrashSaver）、防重打包自毁（Rust 原生签名校验 + 服务器挑战-响应）
 
 ### 错误日志自动上报
 
@@ -66,19 +66,37 @@
 
 ### 防重打包自毁
 
-为防止 APK 被逆向重打包后二次分发滥用，防逆向采用**本地 + 服务器双层校验**：
+为防止 APK 被逆向重打包后二次分发滥用，防逆向采用 **Rust 原生校验 + 产物核验 + 服务器挑战-响应** 三层设计（实现在 `src/rust/src/integrity`，随 APK 发布；判定逻辑全部位于 .so 内部，smali 层没有可摘除的校验点）：
 
-1. **本地校验**：release 包启动时校验当前签名证书与构建期写入的指纹是否一致，不一致（即被第三方重签名）将清空应用数据并退出。
-2. **服务器端二次校验**：启动后把运行时签名指纹上报到自建服务器（154.222.28.228，`integrity-verify` 受限端点）比对发布证书白名单；服务器明确否认该指纹时同样自毁。本地校验可被 smali 补丁摘除，服务器端判定逻辑可远程轮换，补上这一缺口。
+1. **Rust 原生本地校验（首选）**：release 包启动时由 .so 直接读取自身安装的 base.apk（只读文件尾部与签名块，不整包读入内存），解析 APK Signing Block（v2/v3）提取证书指纹，与构建期注入（cargo 环境变量 `LX_INTEGRITY_CERT_SHA256`）的预期值比对，全程不经过 PackageManager。引擎初始化 / 播放 / 搜索等热路径还会自驱动多点巡检——判定篡改后随机延迟、复核仍成立再清数据退出，patch 掉单一调用点无法完全绕过。
+2. **JS bundle 与 .so 产物核验**：Rust 计算 APK 内 JS bundle 与 liblx_music_core.so 的 SHA-256，随快照上报服务器比对发布物白名单（`allow_artifacts`）——改了 JS 逻辑或替换了 .so 的重打包包会在此现形。
+3. **服务器挑战-响应（防指纹伪造）**：客户端向服务器请求 nonce，Rust 层以构建期注入密钥（`LX_INTEGRITY_HMAC_KEY`）对 `nonce|证书|bundle|so` 计算 HMAC-SHA256 后回传，JS 接触不到密钥。服务器对签名无效的载荷直接 DENY；开启 `require_signature` 后，未签名的载荷（可随意谎报官方指纹）同样 DENY。服务器判负的结论还会交回 Rust 层复核并排程自毁——JS 只传话，即使其即时自毁调用被 patch 掉仍然生效。
 
 安全设计（fail-open，绝不误伤）：
 
 - 从 [Releases](https://github.com/xcqm12/lx-music-rust/releases) 正常下载安装不受任何影响
+- 原生层未注入指纹/密钥（CI 未配置 secrets、本地构建）、原生库不可用或为旧版 .so 时，自动回退到旧的 Kotlin 签名校验（`BuildConfig.SIGNING_CERT_SHA256`）——防护不因未配置而消失
 - 服务器不可达、网络超时、配置异常一律放行；白名单缺失/为空时服务器返回 `ERR` 而非 `DENY`
-- 仅当服务器否认的指纹与本地实测指纹完全一致时才执行自毁
+- 仅当服务器否认的条目（指纹/bundle/so 哈希）与本地实测完全一致时才执行自毁；判定篡改后随机延迟 + 复核，杜绝瞬时误判
 - 开发者本地 debug 构建自动跳过全部校验；不做 root/调试器检测（车机会误伤）
+- 旧版服务器（不认识 CHALLENGE）或旧版 .so 自动回退为不签名的历史协议
 
-> ⚠️ **维护者注意**：更换签名证书时，必须**先把新证书指纹加入服务器白名单** `/etc/report-relay/allow_certs`，再发布新 APK——顺序颠倒会导致新版合法安装被服务器判定 DENY 而自毁。
+**启用步骤**（全部可选；不配置即保持上述 fail-open 行为）：
+
+1. 部署服务端参考实现 `scripts/integrity-verify-server.py`（ForceCommand 受限命令），准备 `/etc/report-relay/`：
+   - `integrity_key`：`node scripts/gen-integrity-key.mjs` 生成的 64 位 hex
+   - `allow_certs`：发布证书指纹，每行一个
+   - `allow_artifacts`：每个在用版本的 JS bundle 与 .so（各 ABI）的 SHA-256，只追加不删除；在 `src/rust` 下用 `cargo run --example verify_apk -- <apk>` 离线计算
+   - 标记文件 `enforce_artifacts`、`require_signature`：默认不存在（产物只比对不拒绝 / 兼容未签名的旧版本），确认白名单齐全、旧版本已基本升级后再创建
+2. 在仓库 Settings → Secrets 添加 `LX_INTEGRITY_CERT_SHA256`、`LX_INTEGRITY_HMAC_KEY`，`release.yml` 构建 Rust 核心时会注入。
+3. 本地手工构建 release 时，在执行 `cargo ndk … build --release` 前导出同名环境变量。
+
+> ⚠️ **维护者注意**：
+> 1. 更换签名证书时，必须**先把新证书指纹加入服务器白名单** `/etc/report-relay/allow_certs`，再发布新 APK——顺序颠倒会导致新版合法安装被服务器判定 DENY 而自毁。
+> 2. 同理，发布新版本前先把新版的 bundle / .so 哈希**追加**到 `allow_artifacts`。`LX_INTEGRITY_CERT_SHA256` 必须与实际签名证书一致——填错会让所有正常安装被原生层判定为重签名而自毁。
+> 3. 构建 debug 调试包时不要导出 `LX_INTEGRITY_*` 环境变量：debug 签名的证书与发布证书不同，原生层会按重签名处理。
+
+> 🧪 **自动化测试**：`.github/workflows/integrity-tests.yml` 在功能分支上运行单元测试、协议 E2E（`scripts/integrity-e2e-test.py`）、ESLint 与完整 release 构建，并用 `apksigner` 交叉验证 Rust 解析出的证书指纹。
 
 ### Rust 核心模块
 
@@ -91,6 +109,8 @@ rust-core/
 │   ├── player/        # 音频引擎、解码器、播放列表
 │   └── android/       # Android JNI 绑定
 ```
+
+> 随 APK 发布的是 `src/rust`（JNI 符号对应 Kotlin 的 `RustBridge`，由 `release.yml` 编译）；防重打包校验位于 `src/rust/src/integrity`。
 
 ### 架构设计
 
@@ -219,6 +239,8 @@ adb shell input keyevent 82
 |--------|------|
 | `LX_REPORT_RELAY` | 覆盖错误上报的中转凭证，JSON 格式：`{"host":"...","port":54125,"user":"...","key":"<PEM 私钥>","hostKeySha256":"..."}` |
 | `LX_REPORT_TOKEN` | 覆盖 GitHub 直连上传凭证（细粒度 PAT，仅授予本仓库 Issues:write 权限） |
+| `LX_INTEGRITY_CERT_SHA256` | 发布证书指纹（64 位 hex），注入 Rust 核心做本地签名校验；不设置则回退 Kotlin 校验 |
+| `LX_INTEGRITY_HMAC_KEY` | 服务器挑战-响应密钥（64 位 hex，与服务端 `integrity_key` 一致）；不设置则走不签名的历史协议 |
 
 凭证轮换：服务器重新生成密钥对后，本地运行 `node scripts/gen-report-relay.mjs --host <ip> --port <port> --user <user> --key-file <私钥路径> --host-key-sha256 <指纹>` 重新生成 `src/config/reportRelay.ts` 并提交（脚本自带 roundtrip 自测）。
 
