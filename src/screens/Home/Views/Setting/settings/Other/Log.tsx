@@ -28,11 +28,18 @@ export default memo(() => {
 
   const getErrorLog = () => {
     void getLogs().then(log => {
-      if (isUnmountedRef.current || !log) return
+      if (isUnmountedRef.current) return
+      // 清空后读到空内容：必须刷新为空，否则旧日志文本一直留在弹窗里（表现为“无法清空”）
+      if (!log) {
+        setLogText('')
+        return
+      }
       const logArr = log.split(/^----lx log----\n|\n----lx log----\n|\n----lx log----$/)
       // console.log(logArr)
       logArr.reverse()
       setLogText(logArr.join('\n\n').replace(/^\n+|\n+$/, ''))
+    }).catch(err => {
+      console.log('read logs failed:', err)
     })
   }
 
@@ -45,6 +52,9 @@ export default memo(() => {
     void clearLogs().then(() => {
       toast(t('setting_other_log_tip_clean_success'))
       getErrorLog()
+    }).catch(err => {
+      console.log('clear logs failed:', err)
+      toast(t('setting_other_log_tip_upload_fail'))
     })
   }
 

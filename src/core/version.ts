@@ -8,18 +8,11 @@ import { Navigation } from 'react-native-navigation'
 import { toast } from '@/utils/tools'
 import { versionCode as localVersionCode } from '../../package.json'
 
-const localVersionInfo = {
+// 导出给更新窗口兜底显示：检查尚未完成/失败时窗口也不空白
+export const localVersionInfo = {
   version: '1.9.4',
-  desc: '同步上游 lx-music-mobile v1.9.4，正式版版本号自此与上游保持一致（fork 自身的修复以预览版发布）。\n\n【同步上游】\n- 修复某些歌词时间标签解析错误的问题\n- 默认禁用音频卸载，修复音频卸载开关在启动后被重置的问题\n- 修复 wy 歌单无法加载等网易源接口问题\n\n【包含此前预览版（1.9.4~1.9.7）全部修复】\n- 车机（Android 6+）深度适配：低内存渲染优化、2G 内存车机搜索加固、切换主题闪退修复、错误/崩溃/ANR 日志收集与自动上报治理\n- 无损音乐误伤修复：单响应上限按类型分流（文本 8MB / 二进制 64MB）\n\n【本预览版附加（#19）】\n- 修复启动时自动连接同步服务失败产生未处理拒绝，改记警告\n- 退出原因降噪：用户主动退出与升级安装导致的进程终止不再记为崩溃',
+  desc: '修复软件更新体验与日志清空（预览版，版本号仍与上游一致）。\n\n【修复】\n- 检查更新卡住：更新清单改为 4 个镜像并行获取、先成功先返回，单源超时 8s，并加 20s 总超时兜底——不再出现长时间停在「正在检查更新」\n- 更新窗口空白：检查未完成/失败时窗口用本地版本信息兜底显示；打开窗口若尚无检查结果会自动重新检查；返回键关闭窗口后再次打开不再无反应\n- 日志无法清空：清空后日志为空时正确刷新弹窗内容（此前空内容被提前 return，旧日志一直留在弹窗里）\n- 预览版更新：版本清单支持 tag 字段，应用内更新可正确下载预览版安装包',
   history: [
-    {
-      version: '1.9.6',
-      desc: '自动上报二次治理：网络类错误不再刷屏 issue。\n\n【修复】\n- 断网/弱网产生的未处理 Promise 拒绝（请求超时/无法连接到服务器等）记为警告，不再触发自动上报——一次断网不再产生十几条相同错误刷爆日志和 issue\n- 相同的未处理拒绝 30 秒内只记一条，重复以 +N 计数标注\n- 上报增加「无新错误」闸门：上次上报后没有新 ERROR 时，启动检查不再重复上报陈旧日志\n- 修复本地化时间戳被带进 issue 标题的问题',
-    },
-    {
-      version: '1.9.5',
-      desc: '车机搜索闪退彻底修复（歌单搜索与搜索联想词）+ 自动错误上报误报治理。\n\n【修复】\n- 搜索歌单闪退：歌单结果列表关闭 RN Android 原生裁剪（与歌曲搜索一致），快速替换列表不再触发原生崩溃\n- 搜索联想词列表关闭原生裁剪：修复搜索框打字阶段即闪退的问题\n- 自动上报误报治理：日志仅含运行信息（启动/内存调度面包屑）时不再自动上报“未知错误”，手动上传不受影响\n- memory.trim 面包屑仅在系统确认低内存时记录，1G 车机调度噪音不再写入日志\n\n【优化】\n- 歌单「全部音源」搜索在低内存车机改串行请求，降低内存峰值（与歌曲搜索一致）\n- 歌单搜索增加面包屑（来源/页数/结果数），崩溃后可定位最后操作',
-    },
     {
       version: '1.9.3',
       desc: '车机（Android 5.x/6.x 低内存设备）闪退加固：崩溃日志可导出，修复潜在闪退点。\n\n【优化】\n- 崩溃日志落盘：原生未捕获异常同步写入本地，下次启动自动并入「设置-错误日志」，含机型/系统/内存信息，便于车机等无法抓 logcat 的场景反馈\n- 启用 largeHeap，缓解低内存设备图片/列表导致的内存不足\n- 播放器初始化失败自动去掉可选参数降级重试\n\n【修复】\n- Rust 库缺失不再闪退：加载失败仅停用 Rust 功能并记录日志，调用层捕获所有 Throwable\n- Rust JNI panic 防护：全部导出函数加 catch_unwind，不再导致进程崩溃\n\n【构建】\n- CI Rust 四架构库改用与 app JNI 符号匹配的 src/rust 编译，release 库 strip 减小体积\n- CI 增加 APK 签名校验，防止 secrets 缺失时静默回退 debug 签名导致无法覆盖安装',
@@ -47,6 +40,10 @@ export const showModal = () => {
   if (versionState.showModal) return
   versionActions.setVisibleModal(true)
   showVersionModal()
+  // 首次检查尚未完成（newVersion 为空）或上次检查失败时，打开窗口自动重查：
+  // 否则窗口只有标题没有内容（用户看到的是“空白”）
+  const info = versionState.versionInfo
+  if (!info.newVersion || info.isUnknown) void checkUpdate()
 }
 
 export const hideModal = (componentId: string) => {
@@ -55,27 +52,58 @@ export const hideModal = (componentId: string) => {
   void Navigation.dismissOverlay(componentId)
 }
 
+// overlay 被返回键/系统手势关闭时不会走 hideModal，若不重置标志，
+// 后续 showModal() 会直接 return，表现为「点打开更新窗口没反应」
+export const resetModalVisible = () => {
+  versionActions.setVisibleModal(false)
+}
+
+const CHECK_TIMEOUT = 20000
+
+const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('check update timeout')), ms)
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      err => { clearTimeout(timer); reject(err) },
+    )
+  })
+}
+
+let checkingPromise: Promise<void> | null = null
+
+// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态
 export const checkUpdate = async() => {
+  if (checkingPromise) return checkingPromise
+  checkingPromise = doCheckUpdate().finally(() => { checkingPromise = null })
+  return checkingPromise
+}
+
+const doCheckUpdate = async() => {
   versionActions.setVersionInfo({ status: 'checking' })
   let versionInfo: InitState['versionInfo'] = { ...versionState.versionInfo }
+  let remoteVersionCode: number | undefined
+  let fetched = false
   try {
-    const { version: remoteVersion, versionCode: remoteVersionCode, desc, history } = await getVersionInfo()
+    // 兜底超时：即使底层请求异常挂起，也必须离开 checking 状态，不能卡住界面
+    const info = await withTimeout(getVersionInfo(), CHECK_TIMEOUT)
+    remoteVersionCode = info.versionCode
     versionInfo.newVersion = {
-      version: remoteVersion,
-      desc,
-      history,
+      version: info.version,
+      tag: info.tag,
+      desc: info.desc,
+      history: info.history ?? [],
     }
+    fetched = true
   } catch (err) {
-    versionInfo.newVersion = {
-      version: '0.0.0',
-      desc: '',
-      history: [],
-    }
+    console.log('check update failed:', err)
   }
 
-  if (versionInfo.newVersion.version == '0.0.0') {
+  if (!fetched) {
+    versionInfo.isLatest = false
     versionInfo.isUnknown = true
     versionInfo.status = 'error'
+    // 失败时也用本地信息填充，保证窗口有内容可看，而不是空白
     versionInfo.newVersion = { ...localVersionInfo }
   } else {
     versionInfo.status = 'idle'
@@ -84,22 +112,22 @@ export const checkUpdate = async() => {
     // 因此以 versionCode 判定更新；远端未提供 versionCode 时回退到版本号比较
     const isRemoteNewer = remoteVersionCode != null
       ? remoteVersionCode > localVersionCode
-      : compareVer(versionInfo.version, versionInfo.newVersion.version) == -1
-    if (!isRemoteNewer) {
-      versionInfo.isLatest = true
-      versionInfo.newVersion = { ...localVersionInfo }
-    }
+      : compareVer(versionInfo.version, versionInfo.newVersion!.version) == -1
+    // 每次检查都必须显式设置，否则此前“已是最新”的状态会一直保留（有更新也不提示）
+    versionInfo.isLatest = !isRemoteNewer
+    if (!isRemoteNewer) versionInfo.newVersion = { ...localVersionInfo }
   }
 
   versionActions.setVersionInfo(versionInfo)
 
+  const newVersionKey = versionInfo.newVersion?.tag ?? versionInfo.newVersion?.version ?? ''
   if (!versionInfo.isLatest) {
     if (versionInfo.isUnknown) {
       const time = await getIgnoreVersionFailTipTime()
       if (Date.now() - time < 7 * 86400000) return
       saveIgnoreVersionFailTipTime(Date.now())
       toast(global.i18n.t('version_tip_unknown'))
-    } else if (versionInfo.newVersion.version != await getIgnoreVersion()) {
+    } else if (newVersionKey != await getIgnoreVersion()) {
       showModal()
     }
   }
@@ -109,9 +137,10 @@ export const downloadUpdate = () => {
   versionActions.setVersionInfo({ status: 'downloading' })
   versionActions.setProgress({ total: 0, current: 0 })
 
-  downloadNewVersion(versionState.versionInfo.newVersion!.version, (total: number, current: number) => {
+  const newVersion = versionState.versionInfo.newVersion!
+  downloadNewVersion(newVersion.version, (total: number, current: number) => {
     versionActions.setProgress({ total, current })
-  }).then(() => {
+  }, newVersion.tag).then(() => {
     versionActions.setVersionInfo({ status: 'downloaded' })
   }).catch(() => {
     versionActions.setVersionInfo({ status: 'error' })

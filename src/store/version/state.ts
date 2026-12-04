@@ -8,6 +8,8 @@ export interface ProgressInfo {
 export interface VersionInfo {
   version: string
   desc: string
+  /** 发布 tag（预览版为 v<version>-preview.N）；缺省时按 v<version> 处理 */
+  tag?: string
   history?: LX.VersionInfo[]
 }
 

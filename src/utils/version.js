@@ -24,15 +24,18 @@ const address = [
 ]
 
 
-const request = async(url, retryNum = 0) => {
+// 单源超时 8s。此前顺序重试（每源 3 次 × 10s，raw.githubusercontent 在部分车机网络被黑洞时
+// 单源就能拖满 30s），4 个源全部失败最长约 2 分钟——表现为「检查更新卡住」。
+// 现改为多源并行、先成功先返回，整体失败时间收敛到约一个超时周期。
+const SOURCE_TIMEOUT = 8000
+
+const request = async(url) => {
   return new Promise((resolve, reject) => {
     httpGet(url, {
-      timeout: 10000,
+      timeout: SOURCE_TIMEOUT,
     }, (err, resp, body) => {
-      if (err || resp.statusCode != 200) {
-        ++retryNum >= 3
-          ? reject(err || new Error(resp.statusMessage || resp.statusCode))
-          : request(url, retryNum).then(resolve).catch(reject)
+      if (err || !resp || resp.statusCode != 200) {
+        reject(err || new Error((resp && (resp.statusMessage || resp.statusCode)) || 'request failed'))
       } else resolve(body)
     })
   })
@@ -54,22 +57,20 @@ const getNpmPkgInfo = async(url) => {
   })
 }
 
-export const getVersionInfo = async(index = 0) => {
-  const [url, source] = address[index]
-  let promise
-  switch (source) {
-    case 'direct':
-      promise = getDirectInfo(url)
-      break
-    case 'npm':
-      promise = getNpmPkgInfo(url)
-      break
-  }
-
-  return promise.catch(async(err) => {
-    index++
-    if (index >= address.length) throw err
-    return getVersionInfo(index)
+// 多源并行：任一源返回合法内容即用，全部失败才抛错（取第一个错误）
+export const getVersionInfo = async() => {
+  const tasks = address.map(([url, source]) => {
+    return source == 'npm' ? getNpmPkgInfo(url) : getDirectInfo(url)
+  })
+  return new Promise((resolve, reject) => {
+    let pending = tasks.length
+    let firstErr = null
+    tasks.forEach(task => {
+      task.then(resolve).catch(err => {
+        if (!firstErr) firstErr = err
+        if (--pending === 0) reject(firstErr || new Error('failed'))
+      })
+    })
   })
 }
 
@@ -84,9 +85,11 @@ let downloadJobId = null
 const noop = (total, download) => {}
 let apkSavePath
 
-export const downloadNewVersion = async(version, onDownload = noop) => {
+export const downloadNewVersion = async(version, onDownload = noop, tag = `v${version}`) => {
   const abi = await getTargetAbi()
-  const url = `https://github.com/${REPO}/releases/download/v${version}/${name}-v${version}-${abi}.apk`
+  // 预览版发布在独立 tag（如 v1.9.4-preview.3）下，tag 由版本清单显式给出；
+  // 未提供时回退到 v<version>，与历史行为一致
+  const url = `https://github.com/${REPO}/releases/download/${tag}/${name}-v${version}-${abi}.apk`
   let savePath = temporaryDirectoryPath + '/lx-music-mobile.apk'
 
   if (downloadJobId) stopDownload(downloadJobId)

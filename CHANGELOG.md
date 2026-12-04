@@ -6,6 +6,22 @@ Project versioning adheres to [Semantic Versioning](http://semver.org/).
 Commit convention is based on [Conventional Commits](http://conventionalcommits.org/).
 Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 
+## 1.9.4-preview.3 - 2026-12-04（预览版，版本号仍为 1.9.4）
+
+修复软件更新体验与错误日志清空问题。
+
+### 修复
+
+- **检查更新卡住**：版本清单改为 4 个镜像并行获取、先成功先返回；单源超时 8s，另加 20s 总超时兜底。此前为顺序重试（每源 3 次 × 10s），raw.githubusercontent 等源在部分车机网络被黑洞时，检查可停 2 分钟以上
+- **更新窗口空白**：检查未完成/失败时窗口用本地版本信息兜底显示（此前 `newVersion` 为 null 时只渲染标题）；打开窗口若尚无检查结果会自动重新检查；返回键关闭 overlay 后重置打开标志，再次打开不再无反应
+- **日志无法清空**：清空后日志为空内容被 `if (!log) return` 提前返回，旧日志文本一直留在弹窗里；现正确刷新为空。`clearLogs` 对 unlink 失败做容错并始终重建空文件
+- **检查状态边界**：每次检查显式重设 `isLatest`（此前“已是最新”会一直保留，有更新也不提示）；检查失败不再沿用旧结果，统一进入失败态
+
+### 变更
+
+- 版本清单支持可选 `tag` 字段：应用内更新按该 tag 下载（预览版发布在 `v1.9.4-preview.N`），缺省回退 `v<version>`
+- versionCode 87（版本字符串保持 1.9.4，与上游一致）
+
 ## [1.9.4](https://github.com/xcqm12/lx-music-rust/compare/v1.9.3...v1.9.4) - 2026-12-04
 
 同步上游 lx-music-mobile v1.9.4，正式版版本号自此与上游保持一致（fork 自身的修复以预览版发布，此前预览版 1.9.4~1.9.7 的全部修复包含在本版中）。

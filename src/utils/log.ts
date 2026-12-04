@@ -108,7 +108,14 @@ export const getLogs = async() => {
 }
 
 export const clearLogs = async() => {
-  return unlink(logPath).then(async() => writeFile(logPath, ''))
+  // 文件不存在/被系统清缓存时 unlink 可能失败，不能因此中断清空流程；
+  // 始终以空文件重建，保证清空后日志页读到的是空内容
+  try {
+    await unlink(logPath)
+  } catch (err) {
+    console.log('unlink error.log failed:', err)
+  }
+  await writeFile(logPath, '')
 }
 
 /**

@@ -12,7 +12,8 @@ import Text from '@/components/common/Text'
 import { useI18n } from '@/lang'
 import { useVersionDownloadProgressUpdated, useVersionInfo, useVersionInfoIgnoreVersionUpdated } from '@/store/version/hook'
 import ModalContent from './ModalContent'
-import { checkUpdate, downloadUpdate, hideModal, setIgnoreVersion } from '@/core/version'
+import { checkUpdate, downloadUpdate, hideModal, setIgnoreVersion, localVersionInfo, resetModalVisible } from '@/core/version'
+import { useNavigationComponentDidDisappear } from '@/navigation/hooks'
 
 const VersionItem = ({ version, desc }: VersionInfo) => {
   return (
@@ -86,6 +87,12 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
   const [title, setTitle] = useState('')
   const [tip, setTip] = useState('')
 
+  // 返回键/系统手势关闭 overlay 时重置打开标志，否则再次点「检查更新」将无反应
+  useNavigationComponentDidDisappear(componentId, resetModalVisible)
+
+  // 忽略版本以 tag 为标识（预览版与正式版版本号字符串相同，仅 tag 不同）
+  const newVersionKey = versionInfo.newVersion?.tag ?? versionInfo.newVersion?.version
+
 
   useEffect(() => {
     let ignoreBtnConfig = { ...ignoreBtn }
@@ -149,7 +156,7 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
           break
       }
     }
-    ignoreBtnConfig.text = t(ignoreVersion == versionInfo.newVersion?.version ? 'version_btn_ignore_cancel' : 'version_btn_ignore')
+    ignoreBtnConfig.text = t(ignoreVersion == newVersionKey ? 'version_btn_ignore_cancel' : 'version_btn_ignore')
     setIgnoreBtn(ignoreBtnConfig)
 
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -159,7 +166,7 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
     hideModal(componentId)
   }
   const handleIgnore = () => {
-    setIgnoreVersion(ignoreVersion != versionInfo.newVersion!.version ? versionInfo.newVersion!.version : null)
+    setIgnoreVersion(ignoreVersion != newVersionKey ? newVersionKey ?? null : null)
     // handleCancel()
   }
 
@@ -175,7 +182,8 @@ const VersionModal = ({ componentId }: { componentId: string }) => {
 
   return (
     <ModalContent>
-      <Content title={title} newVersionInfo={versionInfo.newVersion} />
+      {/* newVersion 为空（首次检查未完成/失败）时用本地版本信息兜底，避免窗口空白 */}
+      <Content title={title} newVersionInfo={versionInfo.newVersion ?? localVersionInfo} />
       { tip.length ? <Text style={styles.tip} color={theme['c-primary-font']}>{tip}</Text> : null }
       <View style={styles.btns}>
         {
