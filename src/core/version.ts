@@ -6,6 +6,7 @@ import { getIgnoreVersion, getIgnoreVersionFailTipTime, saveIgnoreVersion, saveI
 import { showVersionModal } from '@/navigation'
 import { Navigation } from 'react-native-navigation'
 import { toast } from '@/utils/tools'
+import { log } from '@/utils/log'
 import { versionCode as localVersionCode } from '../../package.json'
 
 // 导出给更新窗口兜底显示：检查尚未完成/失败时窗口也不空白
@@ -60,9 +61,9 @@ export const resetModalVisible = () => {
 
 const CHECK_TIMEOUT = 20000
 
-const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('check update timeout')), ms)
+const withTimeout = async<T>(promise: Promise<T>, ms: number): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { reject(new Error('check update timeout')) }, ms)
     promise.then(
       value => { clearTimeout(timer); resolve(value) },
       err => { clearTimeout(timer); reject(err) },
@@ -72,10 +73,20 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
 
 let checkingPromise: Promise<void> | null = null
 
-// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态
+// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态。
+// 调用方都以 `void checkUpdate()` 使用，检查过程中的异常若冒泡会成为未处理拒绝并触发自动上报
+// （issue #21）；这里统一兜底，并保证离开 checking 状态，不让界面停在“正在检查更新”
 export const checkUpdate = async() => {
   if (checkingPromise) return checkingPromise
-  checkingPromise = doCheckUpdate().finally(() => { checkingPromise = null })
+  checkingPromise = doCheckUpdate()
+    .catch(err => {
+      log.warn('check update failed:', err)
+      // 状态已更新说明异常发生在收尾（忽略版本/提示），不覆盖已有的检查结果
+      if (versionState.versionInfo.status == 'checking') {
+        versionActions.setVersionInfo({ status: 'error', isUnknown: true, isLatest: false, newVersion: { ...localVersionInfo } })
+      }
+    })
+    .finally(() => { checkingPromise = null })
   return checkingPromise
 }
 
