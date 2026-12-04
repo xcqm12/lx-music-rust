@@ -1,5 +1,6 @@
 package cn.toside.music.mobile
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.ComponentCallbacks2
@@ -277,7 +278,10 @@ object Diagnostics {
     }
   }
 
-  /** API 30+：读取历史进程退出原因（ANR / 原生崩溃 / 低内存），增量落盘 */
+  /** API 30+：读取历史进程退出原因（ANR / 原生崩溃 / 低内存），增量落盘。
+   *  REASON_FREEZER / PACKAGE_STATE_CHANGE / PACKAGE_UPDATED 自 API 31 才公开，取值是编译期常量，
+   *  在 API 30 设备上内联后不会命中任何退出原因。 */
+  @SuppressLint("InlinedApi")
   private fun collectExitInfo(context: Context) {
     if (Build.VERSION.SDK_INT < 30) return
     try {
@@ -290,11 +294,15 @@ object Diagnostics {
       for (info in reasons) {
         if (info.timestamp <= lastTs) continue
         val description = info.description
-        // 良性退出不落盘为崩溃（issue #19）：用户主动退出（EXIT_SELF/USER_REQUESTED/USER_STOPPED）
-        // 与升级安装导致的进程终止（killDueToPackageUpdate）属正常生命周期，记为崩溃只会制造噪音
+        // 良性退出不落盘为崩溃（issue #19 / #20）：用户主动退出（EXIT_SELF/USER_REQUESTED/USER_STOPPED）、
+        // 升级安装导致的进程终止、系统冻结回收（FREEZER）与包状态变化属正常生命周期，记为崩溃只会制造噪音。
+        // 升级安装优先按原因码判定，不依赖厂商的描述文案
         val benign = info.reason == ApplicationExitInfo.REASON_EXIT_SELF ||
           info.reason == ApplicationExitInfo.REASON_USER_REQUESTED ||
           info.reason == ApplicationExitInfo.REASON_USER_STOPPED ||
+          info.reason == ApplicationExitInfo.REASON_FREEZER ||
+          info.reason == ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE ||
+          info.reason == ApplicationExitInfo.REASON_PACKAGE_UPDATED ||
           (!description.isNullOrEmpty() && description.contains("killDueToPackageUpdate"))
         if (benign) {
           if (info.timestamp > maxTs) maxTs = info.timestamp
@@ -305,6 +313,8 @@ object Diagnostics {
           ApplicationExitInfo.REASON_CRASH -> "CRASH"
           ApplicationExitInfo.REASON_CRASH_NATIVE -> "NATIVE_CRASH"
           ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+          ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+          ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
           ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
           ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
           ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INIT_FAILURE"
