@@ -290,4 +290,6 @@ adb shell input keyevent 82
 
 9.1 若你使用了本项目，即代表你接受本协议。
 
+若对此有疑问请 mail to: qlm+qlm.org.cn (请将 + 替换成 @)或者提交issues
+
 [维云模型开放平台](https://vsllm.cc/)
