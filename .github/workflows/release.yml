@@ -19,6 +19,28 @@ jobs:
       - name: Setup Env
         uses: ./.github/actions/setup
 
+      # main 仍有 100+ 条存量类型错误，全量 tsc 无法作为门禁；这里只拦“引用了未声明的变量名”
+      # （TS2304 / TS2552）。这类错误必然是缺陷，而 Babel 转译不做类型检查，会一路进安装包
+      # （issue #21：1.9.4(85) 的检查更新必崩，tsc 对该源码正好报 TS2304）
+      - name: Type check (undeclared names only)
+        shell: bash
+        run: |
+          TSC_EXIT=0
+          node node_modules/typescript/bin/tsc --noEmit --pretty false > tsc.log || TSC_EXIT=$?
+          # 0 = 通过；1 / 2 = 有类型错误（存量错误不拦截）；其他退出码说明 tsc 自身异常，不能放过
+          if [ "$TSC_EXIT" -ne 0 ] && [ "$TSC_EXIT" -ne 1 ] && [ "$TSC_EXIT" -ne 2 ]; then
+            echo "::error::tsc exited with code ${TSC_EXIT}"
+            tail -n 20 tsc.log
+            exit 1
+          fi
+          UNDECLARED="$(grep -E 'error TS(2304|2552):' tsc.log || true)"
+          if [ -n "$UNDECLARED" ]; then
+            echo "$UNDECLARED"
+            echo "::error::Type check failed: referenced undeclared names (see lines above)"
+            exit 1
+          fi
+          echo "No undeclared-name errors. Total tsc diagnostics (not gated): $(grep -c 'error TS' tsc.log || true)"
+
       # 可选：用 secrets 覆盖仓库内已提交的混淆上报凭证（不设则用已提交文件）
       # LX_REPORT_RELAY 为 JSON：{"host","port","user","key","hostKeySha256"}
       - name: Regenerate obfuscated report credentials (optional override)

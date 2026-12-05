@@ -130,7 +130,18 @@ const getDeviceName = () => {
   }
 }
 
-// 取最后一条 ERROR 行" ERROR "之后的内容作为标题摘要；纯崩溃日志则标记为原生崩溃。
+// 没有 ERROR 行时，按原生报告（CrashSaver 落盘、启动时并入日志的 [CRASH] 块）的实际内容命名：
+// 进程退出原因与疑似 ANR 不是崩溃，一律称“原生崩溃”会误导分诊（issue #20）。
+// 未捕获异常取堆栈首行；没有原生报告时返回空串
+const nativeReportSummary = (log: string) => {
+  const stack = log.match(/^\[stack\]\r?\n(.+)$/m)
+  if (stack) return stack[1].trim().slice(0, 80)
+  const reports = log.match(/^\[report\] .+$/gm)
+  if (reports) return reports[reports.length - 1].slice('[report] '.length).trim().slice(0, 80)
+  return log.includes('[CRASH]') ? '原生崩溃' : ''
+}
+
+// 取最后一条 ERROR 行" ERROR "之后的内容作为标题摘要；没有 ERROR 行则取原生报告摘要。
 // 用 split 而非 ^\S+\s 前缀剔除——时间戳是本地化格式（"2026年11月24日星期二 中国标准时间 上午7:50:10"），
 // 含空格，单前缀正则剔不干净会把时间戳带进 issue 标题。
 const buildSummary = (log: string) => {
@@ -140,7 +151,8 @@ const buildSummary = (log: string) => {
     const summary = lines[i].split(' ERROR ').pop()?.trim() ?? ''
     if (summary) return summary.slice(0, 80)
   }
-  if (log.includes('[CRASH]')) return '原生崩溃'
+  const native = nativeReportSummary(log)
+  if (native) return native
   // 兜底（手动上传可能只有面包屑等运行信息）：可分诊的标题胜过含糊的"未知错误"（issue #18）
   return '仅运行记录（无 ERROR/崩溃详情）'
 }
