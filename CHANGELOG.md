@@ -6,6 +6,21 @@ Project versioning adheres to [Semantic Versioning](http://semver.org/).
 Commit convention is based on [Conventional Commits](http://conventionalcommits.org/).
 Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 
+## 1.9.4（versionCode 88）- 2026-12-05（正式版更新修订）
+
+跟进自动上报的 issue #20 / #21。两份上报均来自 1.9.4(85)：#21 的 ReferenceError 已由 `07684ad` 修复（versionCode 87），#20 的 `USER_REQUESTED` 退出已由 `4057ebf` 归为良性（versionCode 86）；本次补齐同类缺口。
+
+### 修复
+
+- **检查更新容错**：`checkUpdate` 统一兜底——检查过程中的异常（读取“忽略版本”的存储、写入状态、弹提示等）记为警告并保证离开 `checking` 状态，不再成为未处理拒绝被自动上报，界面也不会停在“正在检查更新”
+- **退出原因降噪**：良性退出按原因码补充 `PACKAGE_UPDATED` / `PACKAGE_STATE_CHANGE` / `FREEZER`，升级安装不再依赖厂商的描述文案；退出原因表补充 `EXCESSIVE_RESOURCE_USAGE` / `DEPENDENCY_DIED` 的可读名称
+- **上报标题可分诊**：没有 ERROR 行的日志不再统称“原生崩溃”，改取原生报告的实际内容——进程退出原因、疑似 ANR，未捕获异常取堆栈首行
+
+### 变更
+
+- 发布流程在构建前增加 `tsc` 检查，拦截“引用了未声明的变量名”（TS2304 / TS2552，#21 即属此类）；存量 116 条其他类型错误不拦截
+- versionCode 88（版本字符串保持 1.9.4，与上游一致）
+
 ## 1.9.4-preview.3 - 2026-12-04（预览版，版本号仍为 1.9.4）
 
 修复软件更新体验与错误日志清空问题。
