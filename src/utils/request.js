@@ -189,8 +189,11 @@ const fetchData = (url, { timeout = 15000, ...options }) => {
         ...options,
         signal: controller.signal,
       }).then(resp => {
+        // HEAD 请求无响应体，content-length 只是目标资源的大小，不做体积限制——
+        // 否则预检（checkUrl）大体积无损音频会被误判为响应过大（issue #26）
+        const isHeadRequest = String(options.method || 'get').toLowerCase() === 'head'
         // 先看声明长度，超大响应直接拒绝，避免整包读入内存（上限按 binary/text 分流）
-        const maxBytes = options.binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES
+        const maxBytes = isHeadRequest ? Infinity : (options.binary ? MAX_BINARY_BYTES : MAX_TEXT_BYTES)
         let declared = 0
         try {
           declared = Number(resp.headers.get && resp.headers.get('content-length')) || 0

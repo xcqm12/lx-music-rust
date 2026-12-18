@@ -48,6 +48,10 @@ const NETWORK_REJECTION_PATTERNS = [
   'timeout',
   // 数据同步服务连接失败（服务端离线/地址失效），与网络类错误同为常态（issue #19）
   'Connect service failed',
+  // 同步服务已配置但本机缺少授权码（issue #27），属用户配置态
+  'Missing auth code',
+  // 播放队列耗尽时的复位请求（issue #25），无下一曲可跳
+  'There is no tracks left to play',
 ]
 
 const isNetworkRejection = (text: string) => NETWORK_REJECTION_PATTERNS.some(p => text.includes(p))

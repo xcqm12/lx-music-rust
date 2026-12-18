@@ -109,7 +109,9 @@ export default memo(({ host, setHost }: {
 
     if (enable) void addSyncHostHistory(host)
 
-    void (enable ? connectServer(host) : disconnectServer())
+    // 连接失败的状态提示由 connectServer 内部 sendSyncStatus 更新（missingAuthCode 会触发确认弹窗），
+    // 拒绝本身无需再处理——不加 catch 会成为未处理拒绝触发自动上报（issue #27）
+    void (enable ? connectServer(host) : disconnectServer()).catch(() => {})
   }, [host, setIsEnableSync])
 
 
@@ -147,7 +149,7 @@ export default memo(({ host, setHost }: {
   const handleSetCode = useCallback(() => {
     // const code = authCode.trim()
     // if (code.length != 6) return
-    void connectServer(host, authCode)
+    void connectServer(host, authCode).catch(() => {})
     setAuthCode('')
     confirmAlertRef.current?.setVisible(false)
   }, [host, authCode])
