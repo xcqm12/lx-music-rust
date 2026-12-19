@@ -16,11 +16,14 @@ const abis = [
 // 也不可回退到上游的 npm/gitee 源——那会显示上游版本号并下载无 Rust 集成的上游 APK
 const REPO = 'xcqm12/lx-music-rust'
 
+// jsDelivr 必须带 @main：不带版本的 gh/<repo>/<path> 会被解析到仓库里最高的 tag（本 fork 保留着
+// 较早的 v1.9.7 等 tag），返回的是旧清单。多源并行先成功先返回，而 raw.githubusercontent 在部分
+// 车机网络被黑洞、常由 jsDelivr 先回，用户就会被提示去安装旧预览版（降级、安装失败）。
 const address = [
   [`https://raw.githubusercontent.com/${REPO}/main/publish/version.json`, 'direct'],
-  [`https://cdn.jsdelivr.net/gh/${REPO}/publish/version.json`, 'direct'],
-  [`https://fastly.jsdelivr.net/gh/${REPO}/publish/version.json`, 'direct'],
-  [`https://gcore.jsdelivr.net/gh/${REPO}/publish/version.json`, 'direct'],
+  [`https://cdn.jsdelivr.net/gh/${REPO}@main/publish/version.json`, 'direct'],
+  [`https://fastly.jsdelivr.net/gh/${REPO}@main/publish/version.json`, 'direct'],
+  [`https://gcore.jsdelivr.net/gh/${REPO}@main/publish/version.json`, 'direct'],
 ]
 
 
@@ -43,7 +46,8 @@ const request = async(url) => {
 
 const getDirectInfo = async(url) => {
   return request(url).then(info => {
-    if (info.version == null) throw new Error('failed')
+    // 本仓库的清单自 versionCode 85 起都带 versionCode；缺少该字段只会是老 tag 的旧清单，不能采用
+    if (info.version == null || info.versionCode == null) throw new Error('failed')
     return info
   })
 }

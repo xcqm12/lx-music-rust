@@ -11,7 +11,7 @@ import { versionCode as localVersionCode } from '../../package.json'
 // 导出给更新窗口兜底显示：检查尚未完成/失败时窗口也不空白
 export const localVersionInfo = {
   version: '1.9.4',
-  desc: '修复错误日志误报与无损音乐预检误判（版本号仍与上游一致）。\n\n【修复】\n- 无损音乐预检误判：曲末预检下一曲（HEAD 请求）不再做体积限制，>8MB 的无损/高码率歌曲不再被误判为"响应过大"，也不再触发无谓的 URL 刷新（issue #26）\n- 播放队列末尾复位时 skipToNext 的 queue_exhausted 拒绝不再作为错误记录（issue #25）\n- 同步功能开启但本机缺少授权码时不再产生未处理拒绝（issue #27）\n- 以上均减少"设置-错误日志"误报，避免自动上报刷屏',
+  desc: '修复应用内更新可能被引向旧版本的问题，并减少错误日志误报（版本号仍与上游一致）。\n\n【修复】\n- 检查更新：jsDelivr 镜像固定读取 main 分支的版本清单，并忽略不带 versionCode 的旧清单——不再被提示去安装旧的 1.9.7 预览版\n- 无损音乐预检误判：曲末预检下一曲（HEAD 请求）不再做体积限制，>8MB 的无损/高码率歌曲不再被误判为"响应过大"，也不再触发无谓的 URL 刷新（issue #26）\n- 播放队列末尾复位时 skipToNext 的 queue_exhausted 拒绝不再作为错误记录（issue #25）\n- 同步功能开启但本机缺少授权码时不再产生未处理拒绝（issue #27）\n- 以上均减少"设置-错误日志"误报，避免自动上报刷屏',
   history: [
     {
       version: '1.9.3',
