@@ -1,5 +1,7 @@
 # LX Music Core - Rust 核心模块
 
+> **未接入 APK**：`rust-core/` 是下一代重写工作区，JNI 符号指向 `com.lx.music.*`（仓库内尚无对应桥接类），当前发布包中的原生库来自 `src/rust`（crate `lx-music-core`）。详见 [Wiki：Rust 核心](wiki/Rust-Core.md) 与 [路线图](wiki/Roadmap.md)。许可证以 `rust-core/Cargo.toml` 声明的 Apache-2.0 及根目录 `LICENSE` 为准。
+
 本项目将 LX Music Mobile 的核心功能用 Rust 重写，包括播放引擎、音乐源解析和歌词处理。
 
 ## 项目结构

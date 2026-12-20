@@ -1,5 +1,7 @@
 # 使用 Rust 重写 LX Music Mobile 项目指南
 
+> **历史文档（已过时）**：文中引用的目录（如 `rust-lib/`）与集成步骤已不适用于当前仓库。当前构建请按 [README.md](README.md#构建指南) 与 [构建与发布](wiki/Build-and-Release.md)，Rust 两套代码的现状见 [Rust 核心](wiki/Rust-Core.md)。
+
 本指南说明如何使用 Rust 重写项目的核心功能，添加自定义音源 JS 文件支持，并打包成 Android 应用。
 
 ## 目录结构

@@ -1,5 +1,7 @@
 # LX Music Mobile - Rust 核心重写版
 
+> **历史文档（已过时）**：本文描述的是早期重写设想，其中的文件路径、JNI 数量与桥接方式已与当前代码不符。请以 [README.md](README.md) 与 [Wiki 文档](wiki/Home.md)（尤其 [Rust 核心（src/rust 与 rust-core）](wiki/Rust-Core.md)）为准。
+
 基于原有 LX Music Mobile 项目，保留 React Native UI 层，用 Rust 通过 FFI (JNI) 替换核心逻辑层（播放引擎、音源解析、歌词处理）。
 
 ## 架构设计

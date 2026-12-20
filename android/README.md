@@ -1,5 +1,7 @@
 # LX Music Android - Jetpack Compose 版本
 
+> **历史文档（已废弃）**：当前 Android 工程是 React Native 应用壳（`android/app`），没有 Jetpack Compose 客户端。工程结构见 [目录结构](wiki/Directory-Structure.md)，构建见 [构建与发布](wiki/Build-and-Release.md)。
+
 使用 Jetpack Compose 重写的 LX Music Android 客户端。
 
 ## 项目结构
