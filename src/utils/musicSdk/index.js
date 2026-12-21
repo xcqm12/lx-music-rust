@@ -5,6 +5,7 @@ import wy from './wy'
 import mg from './mg'
 import { supportQuality } from './api-source'
 import { versionChars } from './versionChars'
+import { createNativeSourceAdapter, isNativeMode } from './native-source'
 
 
 const sources = {
@@ -36,6 +37,33 @@ const sources = {
   wy,
   mg,
 }
+
+const nativeAdapters = {
+  kw: createNativeSourceAdapter('kw'),
+  kg: createNativeSourceAdapter('kg'),
+  tx: createNativeSourceAdapter('tx'),
+  wy: createNativeSourceAdapter('wy'),
+  mg: createNativeSourceAdapter('mg'),
+}
+
+// 选中“Rust 原生源”时接管搜索/播放地址/歌词/封面，其余功能与旧版条目保持不变
+const wrapSource = (id, sdk) => ({
+  ...sdk,
+  musicSearch: sdk.musicSearch && {
+    ...sdk.musicSearch,
+    search: (text, page, limit) => isNativeMode()
+      ? nativeAdapters[id].search(text, page ?? 1, limit ?? sdk.musicSearch.limit ?? 30)
+      : sdk.musicSearch.search(text, page, limit),
+  },
+  getMusicUrl: (songInfo, type) => isNativeMode() ? nativeAdapters[id].getMusicUrl(songInfo, type) : sdk.getMusicUrl(songInfo, type),
+  getLyric: (songInfo, ...args) => isNativeMode() ? nativeAdapters[id].getLyric(songInfo) : sdk.getLyric(songInfo, ...args),
+  getPic: (songInfo) => isNativeMode() ? nativeAdapters[id].getPic(songInfo) : sdk.getPic(songInfo),
+})
+
+for (const id of Object.keys(nativeAdapters)) {
+  sources[id] = wrapSource(id, sources[id])
+}
+
 export default {
   ...sources,
   supportQuality,

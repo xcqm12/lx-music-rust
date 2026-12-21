@@ -1,4 +1,4 @@
-use crate::{MusicSourceProvider, crypto, tx_lyric, utils};
+use crate::{MusicSourceProvider, crypto, qq_auth, tx_lyric, utils};
 use common::{Error, LyricInfo, MusicInfo, MusicQuality, MusicSource, Result};
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -167,52 +167,16 @@ impl MusicSourceProvider for QQMusicSource {
     async fn get_music_url(
         &self,
         music_info: &MusicInfo,
-        _quality: MusicQuality,
+        quality: MusicQuality,
     ) -> Result<String> {
-        let guid = self.get_guid();
-        let uin = "0";
-
-        let req_data = json!({
-            "req_0": {
-                "module": "vkey.GetVkeyServer",
-                "method": "CgiGetVkey",
-                "param": {
-                    "guid": guid,
-                    "songmid": [music_info.id.clone()],
-                    "songtype": [0],
-                    "uin": uin,
-                    "loginflag": 1,
-                    "platform": "20",
-                }
-            }
-        });
-
-        let url = "https://u.y.qq.com/cgi-bin/musicu.fcg";
-
-        let resp = self
-            .client
-            .get(url)
-            .query(&[("data", req_data.to_string())])
-            .send()
-            .await?;
-
-        let json: Value = resp.json().await?;
-
-        if let Some(midurlinfo) = json
-            .get("req_0")
-            .and_then(|r| r.get("data"))
-            .and_then(|d| d.get("midurlinfo"))
-            .and_then(|m| m.as_array())
-            .and_then(|arr| arr.first())
-        {
-            if let Some(purl) = midurlinfo.get("purl").and_then(|p| p.as_str()) {
-                if !purl.is_empty() {
-                    return Ok(format!("http://isure.stream.qqmusic.qq.com/{}", purl));
+        if let Some(cred) = qq_auth::get_stored_credential() {
+            if cred.is_complete() {
+                if let Ok(Some(url)) = self.get_music_url_authenticated(music_info, quality, &cred).await {
+                    return Ok(url);
                 }
             }
         }
-
-        Err(Error::MusicSource("Failed to get music URL".to_string()))
+        self.get_music_url_anonymous(music_info).await
     }
 
     async fn get_lyric(&self, music_info: &MusicInfo) -> Result<LyricInfo> {
@@ -260,6 +224,188 @@ impl MusicSourceProvider for QQMusicSource {
 }
 
 impl QQMusicSource {
+    /// 匿名兜底：仅能拿到免费歌曲
+    async fn get_music_url_anonymous(&self, music_info: &MusicInfo) -> Result<String> {
+        let guid = self.get_guid();
+        let uin = "0";
+
+        let req_data = json!({
+            "req_0": {
+                "module": "vkey.GetVkeyServer",
+                "method": "CgiGetVkey",
+                "param": {
+                    "guid": guid,
+                    "songmid": [music_info.id.clone()],
+                    "songtype": [0],
+                    "uin": uin,
+                    "loginflag": 1,
+                    "platform": "20",
+                }
+            }
+        });
+
+        let url = "https://u.y.qq.com/cgi-bin/musicu.fcg";
+
+        let resp = self
+            .client
+            .get(url)
+            .query(&[("data", req_data.to_string())])
+            .send()
+            .await?;
+
+        let json: Value = resp.json().await?;
+
+        if let Some(midurlinfo) = json
+            .get("req_0")
+            .and_then(|r| r.get("data"))
+            .and_then(|d| d.get("midurlinfo"))
+            .and_then(|m| m.as_array())
+            .and_then(|arr| arr.first())
+        {
+            if let Some(purl) = midurlinfo.get("purl").and_then(|p| p.as_str()) {
+                if !purl.is_empty() {
+                    return Ok(format!("http://isure.stream.qqmusic.qq.com/{}", purl));
+                }
+            }
+        }
+
+        Err(Error::MusicSource("Failed to get music URL".to_string()))
+    }
+
+    /// 登录态：按音质阶梯请求 vkey（QQ 音乐 VIP 歌曲需要登录才能拿到 purl）
+    async fn get_music_url_authenticated(
+        &self,
+        music_info: &MusicInfo,
+        quality: MusicQuality,
+        cred: &qq_auth::QqCredential,
+    ) -> Result<Option<String>> {
+        let media_mid = music_info
+            .quality
+            .values()
+            .find(|v| !v.is_empty())
+            .map(|s| s.as_str())
+            .unwrap_or(&music_info.id);
+        let filenames = Self::tx_filenames(quality, media_mid);
+        let guid = self.get_guid();
+
+        let req_data = json!({
+            "req_0": {
+                "module": "vkey.GetVkeyServer",
+                "method": "CgiGetVkey",
+                "param": {
+                    "filename": filenames,
+                    "guid": guid,
+                    "songmid": vec![music_info.id.clone(); filenames.len()],
+                    "songtype": vec![0; filenames.len()],
+                    "uin": cred.uin,
+                    "loginflag": 1,
+                    "platform": "20",
+                }
+            },
+            "loginUin": cred.uin,
+            "comm": {
+                "uin": cred.uin,
+                "format": "json",
+                "ct": 19,
+                "cv": 0,
+                "authst": cred.musickey,
+            }
+        });
+
+        let resp = self
+            .client
+            .post("https://u.y.qq.com/cgi-bin/musicu.fcg")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            )
+            .header("Referer", "https://y.qq.com/")
+            .header("Cookie", qq_auth::cookie_header_for(cred))
+            .json(&req_data)
+            .send()
+            .await?;
+        let json: Value = resp.json().await?;
+        let data = json
+            .get("req_0")
+            .and_then(|r| r.get("data"))
+            .ok_or_else(|| Error::MusicSource("Failed to get music URL".to_string()))?;
+        Ok(Self::pick_vkey_url(data, &filenames))
+    }
+
+    /// 从 CgiGetVkey 响应中按 filename 顺序挑选第一个有效 purl，组装完整播放地址
+    fn pick_vkey_url(data: &Value, filenames: &[String]) -> Option<String> {
+        let sip_base = data
+            .get("sip")
+            .and_then(Value::as_array)
+            .and_then(|sips| {
+                let urls: Vec<&str> = sips
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                urls.iter()
+                    .find(|s| !s.contains("://ws"))
+                    .or_else(|| urls.first())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| "http://isure.stream.qqmusic.qq.com/".to_string());
+        let infos = data.get("midurlinfo").and_then(Value::as_array)?;
+        // subcode != 0 时接口会返回指向其他文件的假链接，必须跳过
+        let pick_purl = |info: &Value| -> Option<String> {
+            let ok = info.get("result").and_then(Value::as_i64).unwrap_or(0) == 0
+                && info.get("subcode").and_then(Value::as_i64).unwrap_or(0) == 0;
+            let purl = info.get("purl").and_then(Value::as_str).unwrap_or("");
+            (ok && !purl.is_empty()).then(|| Self::join_stream_url(&sip_base, purl))
+        };
+        for filename in filenames {
+            if let Some(info) = infos
+                .iter()
+                .find(|i| i.get("filename").and_then(Value::as_str) == Some(filename.as_str()))
+            {
+                if let Some(url) = pick_purl(info) {
+                    return Some(url);
+                }
+            }
+        }
+        infos.iter().find_map(pick_purl)
+    }
+
+    /// 按请求音质生成候选 filename（从高到低降级）
+    fn tx_filenames(quality: MusicQuality, media_mid: &str) -> Vec<String> {
+        let prefixes: &[(&str, &str)] = match quality {
+            MusicQuality::Hires => &[
+                ("Q000", "flac"),
+                ("F000", "flac"),
+                ("M800", "mp3"),
+                ("M500", "mp3"),
+                ("C400", "m4a"),
+            ],
+            MusicQuality::Sq => &[
+                ("F000", "flac"),
+                ("M800", "mp3"),
+                ("M500", "mp3"),
+                ("C400", "m4a"),
+            ],
+            MusicQuality::Hq => &[("M800", "mp3"), ("M500", "mp3"), ("C400", "m4a")],
+            MusicQuality::Mq | MusicQuality::Lq => &[("M500", "mp3"), ("C400", "m4a")],
+        };
+        prefixes
+            .iter()
+            .map(|(prefix, ext)| format!("{prefix}{media_mid}.{ext}"))
+            .collect()
+    }
+
+    fn join_stream_url(sip_base: &str, purl: &str) -> String {
+        if purl.starts_with("http://") || purl.starts_with("https://") {
+            return purl.to_string();
+        }
+        format!(
+            "{}/{}",
+            sip_base.trim_end_matches('/'),
+            purl.trim_start_matches('/')
+        )
+    }
+
     /// 单次获取歌词（含解码与解析）
     async fn get_lyric_once(&self, music_info: &MusicInfo) -> Result<LyricInfo> {
         let song_id = self.get_song_id(music_info).await?;
@@ -383,7 +529,12 @@ impl QQMusicSource {
     /// 搜索结果映射（与上游 musicSearch.js handleResult 同口径）
     fn handle_result(&self, item: &Value) -> Option<MusicInfo> {
         let file = item.get("file")?;
-        if file.get("media_mid").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+        let media_mid = file
+            .get("media_mid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if media_mid.is_empty() {
             return None;
         }
 
@@ -424,16 +575,16 @@ impl QQMusicSource {
         };
         let mut quality = std::collections::BTreeMap::new();
         if size_of("size_128mp3") != 0 {
-            quality.insert(MusicQuality::Lq, mid.clone());
+            quality.insert(MusicQuality::Lq, media_mid.clone());
         }
         if size_of("size_320mp3") != 0 {
-            quality.insert(MusicQuality::Hq, mid.clone());
+            quality.insert(MusicQuality::Hq, media_mid.clone());
         }
         if size_of("size_flac") != 0 {
-            quality.insert(MusicQuality::Sq, mid.clone());
+            quality.insert(MusicQuality::Sq, media_mid.clone());
         }
         if size_of("size_hires") != 0 {
-            quality.insert(MusicQuality::Hires, mid.clone());
+            quality.insert(MusicQuality::Hires, media_mid.clone());
         }
 
         // 与上游 img 同规则：albumMid 有值用 T002，否则首个歌手 T001
@@ -505,5 +656,67 @@ mod tests {
             .chars()
             .all(|c| (c.is_ascii_hexdigit() && c.is_ascii_uppercase()) || c.is_ascii_digit()));
         assert!(id[32..].chars().all(|c| c.is_ascii_digit()));
+    }
+
+    #[test]
+    fn test_tx_filenames() {
+        assert_eq!(
+            QQMusicSource::tx_filenames(MusicQuality::Sq, "001abc"),
+            vec![
+                "F000001abc.flac",
+                "M800001abc.mp3",
+                "M500001abc.mp3",
+                "C400001abc.m4a"
+            ]
+        );
+        assert_eq!(
+            QQMusicSource::tx_filenames(MusicQuality::Hires, "001abc").first().map(String::as_str),
+            Some("Q000001abc.flac")
+        );
+        assert_eq!(
+            QQMusicSource::tx_filenames(MusicQuality::Lq, "001abc"),
+            vec!["M500001abc.mp3", "C400001abc.m4a"]
+        );
+    }
+
+    #[test]
+    fn test_pick_vkey_url_skips_bad_subcode() {
+        let filename_list = QQMusicSource::tx_filenames(MusicQuality::Hires, "0039MnYb0qxYhV");
+        let data = json!({
+            "sip": ["http://ws.stream.qqmusic.qq.com/", "http://aqqmusic.tc.qq.com/"],
+            "midurlinfo": [
+                { "filename": "Q0000039MnYb0qxYhV.flac", "purl": "Q000001MvKtb0pqYPR.flac?vkey=bad", "result": 0, "subcode": 1 },
+                { "filename": "F0000039MnYb0qxYhV.flac", "purl": "F0000039MnYb0qxYhV.flac?vkey=good", "result": 0, "subcode": 0 },
+                { "filename": "M8000039MnYb0qxYhV.mp3", "purl": "M8000039MnYb0qxYhV.mp3?vkey=x", "result": 0, "subcode": 0 }
+            ]
+        });
+        assert_eq!(
+            QQMusicSource::pick_vkey_url(&data, &filename_list).as_deref(),
+            Some("http://aqqmusic.tc.qq.com/F0000039MnYb0qxYhV.flac?vkey=good")
+        );
+
+        let empty = json!({
+            "sip": ["http://aqqmusic.tc.qq.com/"],
+            "midurlinfo": [
+                { "filename": "F0000039MnYb0qxYhV.flac", "purl": "", "result": 104003, "subcode": 0 }
+            ]
+        });
+        assert_eq!(QQMusicSource::pick_vkey_url(&empty, &filename_list), None);
+    }
+
+    #[test]
+    fn test_join_stream_url() {
+        assert_eq!(
+            QQMusicSource::join_stream_url("http://aqqmusic.tc.qq.com/", "M800x.mp3?vkey=1"),
+            "http://aqqmusic.tc.qq.com/M800x.mp3?vkey=1"
+        );
+        assert_eq!(
+            QQMusicSource::join_stream_url("http://aqqmusic.tc.qq.com", "M800x.mp3"),
+            "http://aqqmusic.tc.qq.com/M800x.mp3"
+        );
+        assert_eq!(
+            QQMusicSource::join_stream_url("http://aqqmusic.tc.qq.com/", "https://cdn/x.flac"),
+            "https://cdn/x.flac"
+        );
     }
 }

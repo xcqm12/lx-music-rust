@@ -1,13 +1,12 @@
+#[cfg(feature = "player")]
 pub mod player_ffi;
 pub mod music_source_ffi;
+#[cfg(feature = "lyric")]
 pub mod lyric_ffi;
 pub mod types;
 
 use jni::JNIEnv;
 use jni::objects::JString;
-use jni::signature::JavaType;
-use jni::signature::Primitive;
-use log::Level;
 
 /// 初始化日志系统
 #[no_mangle]
@@ -21,7 +20,7 @@ pub extern "C" fn Java_com_lx_music_core_RustCoreBridge_initLogging(_env: JNIEnv
 /// 版本信息
 #[no_mangle]
 pub extern "C" fn Java_com_lx_music_core_RustCoreBridge_getVersion<'local>(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: jni::objects::JClass<'local>,
 ) -> JString<'local> {
     let version = env.new_string("0.1.0")

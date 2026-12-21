@@ -6,11 +6,16 @@ edition = "2021"
 [lib]
 crate-type = ["staticlib", "cdylib"]
 
+[features]
+default = ["player", "lyric"]
+player = ["dep:player"]
+lyric = ["dep:lyric"]
+
 [dependencies]
 common = { path = "../common" }
-player = { path = "../player" }
+player = { path = "../player", optional = true }
 music-source = { path = "../music-source" }
-lyric = { path = "../lyric" }
+lyric = { path = "../lyric", optional = true }
 
 # 异步运行时
 tokio = { version = "1.0", features = ["full"] }

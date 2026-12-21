@@ -1,8 +1,14 @@
-use crate::{MusicSourceProvider, crypto, utils};
+use crate::{MusicSourceProvider, crypto, kg_auth, utils};
 use common::{MusicInfo, MusicQuality, MusicSource, LyricInfo, Result, Error};
 use reqwest::Client;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
+
+enum UrlFetchError {
+    Fatal(String),
+    Retryable(String),
+}
 
 pub struct KugouSource {
     client: Arc<Client>,
@@ -183,41 +189,58 @@ impl MusicSourceProvider for KugouSource {
                 ("area_code", "1"),
             ])
             .send()
-            .await?;
-
-        let json: Value = resp.json().await?;
+            .await;
 
         let mut results = Vec::new();
         let mut seen = std::collections::HashSet::new();
+        let mut web_err = None;
 
-        if let Some(list) = json.get("data").and_then(|d| d.get("lists")).and_then(|l| l.as_array()) {
-            for item in list {
-                // 上游 handleResult：按 Audioid+FileHash 去重，并展开 Grp 分组
-                let mut group: Vec<&Value> = vec![item];
-                if let Some(grp) = item.get("Grp").and_then(|g| g.as_array()) {
-                    group.extend(grp.iter());
-                }
-                for child in group {
-                    let audioid = child.get("Audioid").map(|v| match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    }).unwrap_or_default();
-                    let key = format!(
-                        "{}{}",
-                        audioid,
-                        child.get("FileHash").and_then(|v| v.as_str()).unwrap_or("")
-                    );
-                    if !seen.insert(key) {
-                        continue;
+        match resp {
+            Ok(resp) => match resp.json::<Value>().await {
+                Ok(json) => {
+                    if let Some(list) = json.get("data").and_then(|d| d.get("lists")).and_then(|l| l.as_array()) {
+                        for item in list {
+                            // 上游 handleResult：按 Audioid+FileHash 去重，并展开 Grp 分组
+                            let mut group: Vec<&Value> = vec![item];
+                            if let Some(grp) = item.get("Grp").and_then(|g| g.as_array()) {
+                                group.extend(grp.iter());
+                            }
+                            for child in group {
+                                let audioid = child.get("Audioid").map(|v| match v {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                }).unwrap_or_default();
+                                let key = format!(
+                                    "{}{}",
+                                    audioid,
+                                    child.get("FileHash").and_then(|v| v.as_str()).unwrap_or("")
+                                );
+                                if !seen.insert(key) {
+                                    continue;
+                                }
+                                if let Ok(music_info) = self.parse_music_info(child) {
+                                    results.push(music_info);
+                                }
+                            }
+                        }
                     }
-                    if let Ok(music_info) = self.parse_music_info(child) {
-                        results.push(music_info);
-                    }
                 }
-            }
+                Err(e) => web_err = Some(Error::ParseFailed(e.to_string())),
+            },
+            Err(e) => web_err = Some(Error::from(e)),
         }
 
-        Ok(results)
+        if !results.is_empty() {
+            return Ok(results);
+        }
+        // songsearch 在部分网络环境下返回空/失败，改走 mobilecdn 兜底
+        match self.search_mobile(keyword, page, limit).await {
+            Ok(list) => Ok(list),
+            Err(_) => match web_err {
+                Some(e) => Err(e),
+                None => Ok(results),
+            },
+        }
     }
 
     async fn get_music_url(
@@ -225,36 +248,35 @@ impl MusicSourceProvider for KugouSource {
         music_info: &MusicInfo,
         quality: MusicQuality,
     ) -> Result<String> {
-        let hash = music_info.quality.get(&quality)
-            .or_else(|| music_info.quality.get(&MusicQuality::Hq))
-            .or_else(|| music_info.quality.get(&MusicQuality::Mq))
-            .or_else(|| music_info.quality.get(&MusicQuality::Lq))
-            .ok_or_else(|| Error::MusicSource("No quality available".to_string()))?;
-
-        let url = "https://wwwapi.kugou.com/yy/index.php";
-
-        let mid = utils::random_string(16);
-        let params = [
-            ("r", "play/getdata"),
-            ("hash", hash.as_str()),
-            ("dfid", ""),
-            ("appid", "1014"),
-            ("mid", mid.as_str()),
-        ];
-
-        let resp = self.client
-            .get(url)
-            .query(&params)
-            .send()
-            .await?;
-
-        let json: Value = resp.json().await?;
-
-        json.get("data")
-            .and_then(|d| d.get("play_url"))
-            .and_then(|u| u.as_str())
-            .map(|s| s.to_string())
-            .ok_or_else(|| Error::MusicSource("Failed to get music URL".to_string()))
+        let cred = kg_auth::get_stored_credential();
+        let logged_in = cred.as_ref().map(|c| c.is_logged_in()).unwrap_or(false);
+        let mut last_error: Option<String> = None;
+        if logged_in {
+            let cred = cred.unwrap();
+            match self.get_url_authenticated(&cred, music_info, quality).await {
+                Ok(url) => return Ok(url),
+                Err(UrlFetchError::Fatal(msg)) => return Err(Error::MusicSource(msg)),
+                Err(UrlFetchError::Retryable(msg)) => last_error = Some(msg),
+            }
+        }
+        // 匿名老接口兜底（部分免费歌曲仍可用）
+        match self.get_url_legacy(music_info, quality).await {
+            Ok(url) => return Ok(url),
+            Err(e) => {
+                if last_error.is_none() {
+                    last_error = Some(e.to_string());
+                }
+            }
+        }
+        if logged_in {
+            let detail = last_error
+                .unwrap_or_else(|| "未获得播放地址（VIP/版权限制或需重新扫码登录）".to_string());
+            Err(Error::MusicSource(format!("酷狗取链失败：{detail}")))
+        } else {
+            Err(Error::MusicSource(
+                "酷狗音乐未登录或无法获取播放地址，请在设置页扫码登录酷狗音乐".to_string(),
+            ))
+        }
     }
 
     async fn get_lyric(&self, music_info: &MusicInfo) -> Result<LyricInfo> {
@@ -351,6 +373,271 @@ impl MusicSourceProvider for KugouSource {
 }
 
 impl KugouSource {
+    /// mobilecdn 搜索兜底（SongSearch Web 接口无结果时使用）
+    async fn search_mobile(
+        &self,
+        keyword: &str,
+        page: u32,
+        limit: u32,
+    ) -> Result<Vec<MusicInfo>> {
+        let resp = self.client
+            .get("http://mobilecdn.kugou.com/api/v3/search/song")
+            .timeout(Duration::from_secs(15))
+            .header("User-Agent", kg_auth::KG_UA_WEB)
+            .query(&[
+                ("format", "json"),
+                ("keyword", keyword),
+                ("page", &page.to_string()),
+                ("pagesize", &limit.to_string()),
+                ("showtype", "1"),
+            ])
+            .send()
+            .await?;
+        let json: Value = resp.json().await?;
+        let list = json
+            .get("data")
+            .and_then(|d| d.get("info"))
+            .and_then(|i| i.as_array())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        Ok(list.iter().filter_map(Self::parse_mobile_item).collect())
+    }
+
+    fn parse_mobile_item(item: &Value) -> Option<MusicInfo> {
+        let hash = item
+            .get("hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if hash.is_empty() {
+            return None;
+        }
+        let mut name = item
+            .get("songname_original")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            name = item
+                .get("songname")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
+        let mut singer: Vec<String> = item
+            .get("singername")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .split('、')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if name.is_empty() {
+            let filename = item
+                .get("filename")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if let Some((s, n)) = filename.split_once(" - ") {
+                name = n.trim().to_string();
+                if singer.is_empty() {
+                    singer = s
+                        .split('、')
+                        .map(|x| x.trim().to_string())
+                        .filter(|x| !x.is_empty())
+                        .collect();
+                }
+            } else if !filename.is_empty() {
+                name = filename.to_string();
+            }
+        }
+        if name.is_empty() {
+            return None;
+        }
+        let album_name = item
+            .get("album_name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let interval = item
+            .get("duration")
+            .and_then(|v| v.as_i64())
+            .map(|v| v.max(0) as u32)
+            .unwrap_or(0);
+
+        let mut quality = std::collections::BTreeMap::new();
+        let hq_hash = item
+            .get("320hash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let hq_size_present = item.get("320filesize").is_some();
+        let hq_size = item.get("320filesize").and_then(|v| v.as_i64()).unwrap_or(0);
+        if !hq_hash.is_empty() && (hq_size != 0 || !hq_size_present) {
+            quality.insert(MusicQuality::Hq, hq_hash.to_string());
+        }
+        let sq_hash = item
+            .get("sqhash")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let sq_size_present = item.get("sqfilesize").is_some();
+        let sq_size = item.get("sqfilesize").and_then(|v| v.as_i64()).unwrap_or(0);
+        if !sq_hash.is_empty() && (sq_size != 0 || !sq_size_present) {
+            quality.insert(MusicQuality::Sq, sq_hash.to_string());
+        }
+        quality.insert(MusicQuality::Lq, hash.clone());
+
+        Some(MusicInfo {
+            id: hash,
+            name: utils::decode_html_entities(&name),
+            singer: singer
+                .into_iter()
+                .map(|s| utils::decode_html_entities(&s))
+                .collect(),
+            album_name: utils::decode_html_entities(&album_name),
+            interval,
+            source: MusicSource::Kg,
+            quality,
+            pic_url: None,
+        })
+    }
+
+    /// 登录态取链：v5/url 按音质阶梯（flac/high/320/128）逐档，v6/priv_url 兜底
+    async fn get_url_authenticated(
+        &self,
+        cred: &kg_auth::KgCredential,
+        music_info: &MusicInfo,
+        quality: MusicQuality,
+    ) -> std::result::Result<String, UrlFetchError> {
+        let primary = {
+            let id = music_info.id.trim();
+            if !id.is_empty() {
+                id.to_string()
+            } else {
+                music_info
+                    .quality
+                    .get(&MusicQuality::Lq)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
+            }
+        };
+        if primary.is_empty() {
+            return Err(UrlFetchError::Fatal("缺少歌曲 hash".to_string()));
+        }
+        let q_hash = |q: MusicQuality| -> Option<String> {
+            music_info
+                .quality
+                .get(&q)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let sq_hash = q_hash(MusicQuality::Sq);
+        let hq_hash = q_hash(MusicQuality::Hq);
+        let hires_hash = q_hash(MusicQuality::Hires);
+
+        let mut tiers: Vec<(&'static str, String)> = Vec::new();
+        {
+            let mut add = |name: &'static str, hash: Option<String>| {
+                if let Some(h) = hash {
+                    if !tiers.iter().any(|(_, existing)| *existing == h) {
+                        tiers.push((name, h));
+                    }
+                }
+            };
+            // high=Hi-Res，flac=无损，320=高品，128=标准（与酷狗资源位对应）
+            if quality == MusicQuality::Hires {
+                add("high", hires_hash);
+            }
+            if matches!(quality, MusicQuality::Hires | MusicQuality::Sq) {
+                add("flac", sq_hash);
+            }
+            if matches!(
+                quality,
+                MusicQuality::Hires | MusicQuality::Sq | MusicQuality::Hq | MusicQuality::Mq
+            ) {
+                add("320", hq_hash);
+            }
+            add("128", Some(primary.clone()));
+        }
+
+        let mut last_error: Option<String> = None;
+        for (label, hash) in &tiers {
+            match kg_auth::fetch_play_url_v5(&self.client, cred, hash, label).await {
+                Ok(url) => return Ok(url),
+                Err(e) => match e.state {
+                    kg_auth::KgAuthState::AuthDead => {
+                        kg_auth::invalidate_login();
+                        return Err(UrlFetchError::Fatal(format!(
+                            "酷狗音乐登录已失效：{}",
+                            e.message
+                        )));
+                    }
+                    kg_auth::KgAuthState::RiskControl | kg_auth::KgAuthState::RateLimited => {
+                        return Err(UrlFetchError::Fatal(format!("酷狗取链失败：{}", e.message)));
+                    }
+                    _ => last_error = Some(e.message),
+                },
+            }
+        }
+        match kg_auth::fetch_play_url_v6(&self.client, cred, &primary).await {
+            Ok(url) => Ok(url),
+            Err(e) => match e.state {
+                kg_auth::KgAuthState::AuthDead => {
+                    kg_auth::invalidate_login();
+                    Err(UrlFetchError::Fatal(format!(
+                        "酷狗音乐登录已失效：{}",
+                        e.message
+                    )))
+                }
+                kg_auth::KgAuthState::RiskControl | kg_auth::KgAuthState::RateLimited => {
+                    Err(UrlFetchError::Fatal(format!("酷狗取链失败：{}", e.message)))
+                }
+                _ => Err(UrlFetchError::Retryable(last_error.unwrap_or(e.message))),
+            },
+        }
+    }
+
+    /// 匿名老接口兜底
+    async fn get_url_legacy(
+        &self,
+        music_info: &MusicInfo,
+        quality: MusicQuality,
+    ) -> Result<String> {
+        let hash = music_info.quality.get(&quality)
+            .or_else(|| music_info.quality.get(&MusicQuality::Hq))
+            .or_else(|| music_info.quality.get(&MusicQuality::Mq))
+            .or_else(|| music_info.quality.get(&MusicQuality::Lq))
+            .ok_or_else(|| Error::MusicSource("No quality available".to_string()))?;
+
+        let url = "https://wwwapi.kugou.com/yy/index.php";
+        let mid = utils::random_string(16);
+        let params = [
+            ("r", "play/getdata"),
+            ("hash", hash.as_str()),
+            ("dfid", ""),
+            ("appid", "1014"),
+            ("mid", mid.as_str()),
+        ];
+        let resp = self.client
+            .get(url)
+            .timeout(Duration::from_secs(10))
+            .query(&params)
+            .send()
+            .await?;
+        let json: Value = resp.json().await?;
+        json.get("data")
+            .and_then(|d| d.get("play_url"))
+            .and_then(|u| u.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .ok_or_else(|| Error::MusicSource("getdata 未返回播放地址".to_string()))
+    }
+
     fn parse_music_info(&self, item: &Value) -> Result<MusicInfo> {
         let hash = item.get("FileHash")
             .and_then(|v| v.as_str())
@@ -414,6 +701,14 @@ impl KugouSource {
                 if !sq_hash.is_empty() {
                     quality.insert(MusicQuality::Sq, sq_hash.to_string());
                 }
+            }
+        }
+        // Hi-Res（ResFileHash；ResFileSize 缺失时按存在即有效处理）
+        if let Some(hires_hash) = item.get("ResFileHash").and_then(|v| v.as_str()) {
+            let hires_size_present = item.get("ResFileSize").is_some();
+            let hires_size = item.get("ResFileSize").and_then(|v| v.as_i64()).unwrap_or(0);
+            if !hires_hash.is_empty() && (hires_size != 0 || !hires_size_present) {
+                quality.insert(MusicQuality::Hires, hires_hash.to_string());
             }
         }
 

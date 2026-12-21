@@ -60,12 +60,13 @@ impl MiguSource {
         headers
     }
 
-    /// resourceinfo.do（同上游 mg/musicInfo.js getMusicInfo，resourceId 必须为 songId）
-    async fn get_resource_info(&self, song_id: &str) -> Result<Value> {
+    /// resourceinfo.do（同上游 mg/musicInfo.js：resourceId 为 copyrightId，不是 songId）
+    async fn get_resource_info(&self, copyright_id: &str) -> Result<Value> {
         let url = "https://c.musicapp.migu.cn/MIGUM2.0/v1.0/content/resourceinfo.do?resourceType=2";
         let resp = self.client
             .post(url)
-            .form(&[("resourceId", song_id)])
+            .headers(Self::lyric_headers())
+            .form(&[("resourceId", copyright_id)])
             .send()
             .await?;
         let json: Value = resp.json().await?;
@@ -81,6 +82,15 @@ impl MiguSource {
             })
             .cloned()
             .ok_or_else(|| Error::MusicSource("resourceinfo 返回为空".to_string()))
+    }
+
+    fn copyright_id(music_info: &MusicInfo) -> String {
+        music_info
+            .quality
+            .values()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| music_info.id.clone())
     }
 
     /// 下载文本，同上游 getText：非 200 最多重试至 tryNum > 5，404 立即失败
@@ -417,9 +427,17 @@ impl MusicSourceProvider for MiguSource {
             ("resourceType", "2"),
             ("purpose", "1"),
             ("type", quality_code),
+            ("netType", "01"),
+            ("channel", "0146921"),
         ];
 
-        let resp = self.client.get(url).query(&params).send().await?;
+        let resp = self
+            .client
+            .get(url)
+            .headers(Self::lyric_headers())
+            .query(&params)
+            .send()
+            .await?;
         let json: Value = resp.json().await?;
 
         if let Some(url) = json.get("data")
@@ -432,12 +450,15 @@ impl MusicSourceProvider for MiguSource {
             return Ok(url.to_string());
         }
 
-        // 尝试备用接口
-        Ok(format!("https://freetyst.nf.migu.cn/{}.mp3", copyright_id))
+        let info = json
+            .get("info")
+            .and_then(|v| v.as_str())
+            .unwrap_or("咪咕播放地址获取失败");
+        Err(Error::MusicSource(info.to_string()))
     }
 
     async fn get_lyric(&self, music_info: &MusicInfo) -> Result<LyricInfo> {
-        let info = self.get_resource_info(&music_info.id).await?;
+        let info = self.get_resource_info(&Self::copyright_id(music_info)).await?;
         let mrc_url = info.get("mrcUrl").and_then(|v| v.as_str()).unwrap_or("");
         let lrc_url = info.get("lrcUrl").and_then(|v| v.as_str()).unwrap_or("");
         let trc_url = info.get("trcUrl").and_then(|v| v.as_str()).unwrap_or("");
@@ -470,7 +491,7 @@ impl MusicSourceProvider for MiguSource {
         if let Some(pic) = music_info.pic_url.as_ref().filter(|s| !s.is_empty()) {
             return Ok(pic.clone());
         }
-        let info = self.get_resource_info(&music_info.id).await?;
+        let info = self.get_resource_info(&Self::copyright_id(music_info)).await?;
         info.get("albumImgs")
             .and_then(|v| v.as_array())
             .and_then(|a| a.first())

@@ -9,6 +9,8 @@ import initSync from './sync'
 import initCommonState from './common'
 import { initDeeplink } from './deeplink'
 import { setApiSource } from '@/core/apiSource'
+import { initNativeSource, isNativeSourceReady, NATIVE_API_ID } from '@/utils/musicSdk/native-source'
+import { initMusicAuth } from '@/core/musicAuth'
 import commonActions from '@/store/common/action'
 import settingState from '@/store/setting/state'
 import { checkUpdate } from '@/core/version'
@@ -43,12 +45,20 @@ export default async() => {
 
   // 主题/语言/自定义API 相互独立，车机 eMMC 上并行可明显缩短冷启动；
   // initPlayer 依赖语言资源（i18n）先就绪，仍保持 await
-  const [themeDone, i18nDone, userApiDone] = await Promise.allSettled([
+  const [themeDone, i18nDone, userApiDone, nativeSourceDone, musicAuthDone] = await Promise.allSettled([
     initTheme(setting),
     initI18n(setting),
     initUserApi(setting),
+    initNativeSource(),
+    initMusicAuth(),
   ])
-  for (const [name, result] of [['theme', themeDone], ['i18n', i18nDone], ['user api', userApiDone]] as const) {
+  for (const [name, result] of [
+    ['theme', themeDone],
+    ['i18n', i18nDone],
+    ['user api', userApiDone],
+    ['native source', nativeSourceDone],
+    ['music auth', musicAuthDone],
+  ] as const) {
     if (result.status == 'rejected') {
       console.log(`init ${name} failed:`, result.reason)
       bootLog(`Init ${name} failed: ${String(result.reason)}`)
@@ -57,7 +67,10 @@ export default async() => {
     }
   }
 
-  setApiSource(setting['common.apiSource'])
+  let apiSourceId = setting['common.apiSource']
+  if (!apiSourceId) apiSourceId = isNativeSourceReady() ? NATIVE_API_ID : ''
+  else if (apiSourceId == NATIVE_API_ID && !isNativeSourceReady()) apiSourceId = ''
+  setApiSource(apiSourceId)
   bootLog('Api inited.')
 
   registerPlaybackService()

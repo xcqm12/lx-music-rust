@@ -3,6 +3,12 @@ pub mod crypto;
 pub mod tx_lyric;
 pub mod kw_lyric;
 pub mod utils;
+pub mod qq_auth;
+pub mod kg_auth;
+pub mod kw_auth;
+pub mod cookies;
+pub mod wy_auth;
+pub mod qishui_auth;
 
 use async_trait::async_trait;
 use common::{MusicInfo, MusicQuality, MusicSource, Result};
@@ -87,6 +93,11 @@ impl MusicSourceManager {
     pub fn register(&self, source: Arc<dyn MusicSourceProvider>) {
         self.sources.insert(source.source_id(), source);
     }
+
+    /// 共享 HTTP 客户端
+    pub fn http_client(&self) -> Arc<Client> {
+        self.http_client.clone()
+    }
     
     /// 获取音乐源
     pub fn get_source(
@@ -159,6 +170,17 @@ impl MusicSourceManager {
             .ok_or_else(|| common::Error::SourceNotFound(format!("{:?}", music_info.source)))?;
         
         source.get_lyric(music_info).await
+    }
+
+    /// 获取封面图片地址
+    pub async fn get_pic_url(
+        &self,
+        music_info: &MusicInfo,
+    ) -> Result<String> {
+        let source = self.get_source(&music_info.source)
+            .ok_or_else(|| common::Error::SourceNotFound(format!("{:?}", music_info.source)))?;
+
+        source.get_pic_url(music_info).await
     }
     
     /// 跨源查找音乐

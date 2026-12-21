@@ -29,6 +29,7 @@ declare namespace LX {
       qualitys: MusicQualityType[]
       _qualitys: _MusicQualityType
       albumId?: string | number // 歌曲专辑ID
+      nativeQuality?: Record<string, string> // Rust 原生源各音质参数（kg hash / mg copyrightId 等）
     }
 
     interface MusicInfoMeta_local extends MusicInfoMetaBase {

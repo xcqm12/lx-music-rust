@@ -14,7 +14,9 @@ class LXMusicPackage : ReactPackage {
 
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
         return listOf(
-            LXMusicCoreModule(reactContext)
+            LXMusicCoreModule(reactContext),
+            RustSourceModule(reactContext),
+            CredentialStoreModule(reactContext)
         )
     }
 

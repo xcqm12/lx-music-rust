@@ -1,5 +1,4 @@
 use jni::objects::JString;
-use jni::signature::JavaType;
 use jni::JNIEnv;
 
 /// 将 Rust 字符串转换为 JNI 字符串
