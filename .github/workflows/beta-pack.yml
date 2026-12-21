@@ -5,6 +5,9 @@ on:
     branches:
       - beta
 
+permissions:
+  contents: write
+
 jobs:
   Android:
     name: Android
@@ -63,3 +66,25 @@ jobs:
         uses: ./.github/actions/upload-artifact
         env:
           PACKAGE_VERSION: ${{ env.PACKAGE_VERSION }}
+
+      # v1.9.x-beta 是滚动指针，永远指向最近一次打包成功的 beta 提交
+      - name: Move rolling beta tag
+        shell: bash
+        run: |
+          set -e
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}"
+          AUTH="Authorization: Bearer ${GITHUB_TOKEN}"
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H "$AUTH" \
+            -H 'Content-Type: application/json' \
+            -d "{\"ref\":\"refs/tags/v1.9.x-beta\",\"sha\":\"${GITHUB_SHA}\"}" "$API/git/refs")
+          if [ "$code" = "422" ]; then
+            curl -sS -f -X PATCH -H "$AUTH" -H 'Content-Type: application/json' \
+              -d '{"sha":"'"${GITHUB_SHA}"'","force":true}' \
+              "$API/git/refs/tags/v1.9.x-beta" > /dev/null
+          elif [ "$code" != "201" ]; then
+            echo "unexpected HTTP $code moving v1.9.x-beta" >&2
+            exit 1
+          fi
+          echo "v1.9.x-beta -> ${GITHUB_SHA}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
