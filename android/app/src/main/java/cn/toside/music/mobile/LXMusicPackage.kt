@@ -16,6 +16,7 @@ class LXMusicPackage : ReactPackage {
         return listOf(
             LXMusicCoreModule(reactContext),
             RustSourceModule(reactContext),
+            RustCoreModule(reactContext),
             CredentialStoreModule(reactContext)
         )
     }
