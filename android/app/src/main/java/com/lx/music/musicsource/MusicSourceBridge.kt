@@ -96,21 +96,6 @@ object MusicSourceBridge {
 
     external fun wyQrCheck(key: String): String
 
-    // 汽水音乐登录态（qishui_auth）
-    external fun qsParseCookie(cookie: String): String
-
-    external fun qsSetCredential(credentialJson: String): String
-
-    external fun qsGetCredential(): String
-
-    external fun qsClearCredential(): String
-
-    external fun qsValidate(): String
-
-    external fun qsQrCreate(): String
-
-    external fun qsQrCheck(key: String): String
-
     // 酷狗音乐登录态（kg_auth）
     external fun kgSetCredential(credentialJson: String): String
 

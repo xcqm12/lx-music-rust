@@ -20,7 +20,7 @@
 
 - **保留**上游 React Native UI 与 JS 主干（搜索/音源/播放/歌词/同步均可用）；
 - **叠加**面向车机（低内存、无 logcat、Android 5/6）的稳定性、可观测性与防重打包加固；
-- **并行**维护 Rust 核心：`src/rust`（crate `lx-music-core`，打包进 APK，JNI 提供播放器状态机、歌词引擎、音频解码与原生音源实现）与 `rust-core/`（下一代重写工作区，**尚未接线到 APK**）。
+- **并行**维护 Rust 核心：`src/rust`（crate `lx-music-core`，打包进 APK 为 `liblx_music_core.so`，JNI 提供播放器状态机、歌词引擎、音频解码与原生音源实现）与 `rust-core/`（下一代重写工作区，其 `crates/android` 已打包为 `liblx_music_android.so`，承担**原生音源**与**音乐平台账号登录**）。
 
 ### 技术栈
 
@@ -32,8 +32,8 @@
 | 导航 | `react-native-navigation` `7.39.2` |
 | 播放 | `react-native-track-player`（lyswhut fork，Media3/ExoPlayer） |
 | 歌词 | `lrc-file-parser` `2.5.0` |
-| 原生桥接 | Kotlin/Java `ReactPackage`（`Cache` / `Lyric` / `Utils` / `Crypto` / `UserApi` / `RustBridge` / `LXMusic`） |
-| 原生核心 | Rust `src/rust` → `liblx_music_core.so`（`cn.toside.music.mobile.RustBridge` JNI，40 个导出） |
+| 原生桥接 | Kotlin/Java `ReactPackage`（`Cache` / `Lyric` / `Utils` / `Crypto` / `UserApi` / `RustBridge` / `LXMusic`（含 `RustSource`、`CredentialStore`）） |
+| 原生核心 | Rust `src/rust` → `liblx_music_core.so`（`cn.toside.music.mobile.RustBridge` JNI，40 个导出）；Rust `rust-core/crates/android` → `liblx_music_android.so`（`com.lx.music.musicsource.MusicSourceBridge` JNI，原生音源 + 账号登录） |
 | 构建 | Gradle `8.8` + AGP `8.6.1` + Kotlin `1.9.24` + CMake `3.18.1` + NDK `26.1.10909125` |
 
 已支持的平台：
@@ -61,7 +61,8 @@
 - **防重打包自毁**：本地签名指纹校验（`AppIntegrity`，构建期写入 `SIGNING_CERT_SHA256`）+ 服务器端二次校验（`integrityCheck`，启动后 45s 上报运行时指纹）；全程 **fail-open**
 - **应用内更新**：4 个镜像并行拉取 `publish/version.json`（raw `main` + jsDelivr `@main` 三节点），以 `versionCode` 判定新旧，20s 兜底超时，忽略无 `versionCode` 的旧清单
 - **稳定性修复**：歌单/联想词搜索闪退（`removeClippedSubviews`）、低内存串行搜索、`queue_exhausted` 与同步常态错误降噪、无损预检 HEAD 不限体积、队列/同步未处理拒绝治理（#19、#25、#26、#27 等）
-- **Rust 核心**：`src/rust` 提供 JNI 播放器/歌词/音频/音源模块，原生库缺失或 panic 时不闪退（`catch_unwind` + 降级）；`rust-core/` 为下一代并行工作区（未打入 APK）
+- **Rust 核心**：`src/rust` 提供 JNI 播放器/歌词/音频/音源模块，原生库缺失或 panic 时不闪退（`catch_unwind` + 降级）；`rust-core/crates/android` 已打入 APK 为 `liblx_music_android.so`
+- **原生音源与账号登录**：音源可选 `native`，由 `liblx_music_android.so` 承担 kw / kg / tx / wy / mg 五源的搜索、取 URL、歌词与封面（音质档位统一 `128k…flac24bit`）；设置 → 其他 → 音乐源账号 支持 QQ音乐 / 网易云 / 酷狗 扫码登录与酷我 Cookie 导入，凭据用 Android Keystore 内不可导出的 AES-256-GCM 密钥加密落盘，启动后自动注入并保活
 - **文本渲染稳定性**：`SafeText` 组件 + ESLint `react-native/no-raw-text`，杜绝 `<Text>` 校验崩溃
 
 #### 架构总览

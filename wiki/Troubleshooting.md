@@ -71,7 +71,18 @@
 | NDK 版本 | 固定 `26.1.10909125`，CMake `3.18.1`；版本不符 `cargo ndk` 或 Gradle 会报错 |
 | 缺库时会怎样 | 原生侧对缺失/加载失败做了降级，不会直接闪退；但 JNI 播放器/歌词引擎不可用，播放回退到 JS 侧 |
 
-注意 `RustBridgeModule`（Java QuickJS 自定义音源引擎）与 `src/rust` 无关；`src/rust` 的 JNI 类名是 `cn.toside.music.mobile.RustBridge`（Kotlin `RustBridgeKotlin.kt`）。`rust-core/` 的符号指向 `com.lx.music.*`，尚未接线。
+注意 `RustBridgeModule`（Java QuickJS 自定义音源引擎）与 `src/rust` 无关；`src/rust` 的 JNI 类名是 `cn.toside.music.mobile.RustBridge`（Kotlin `RustBridgeKotlin.kt`）。`rust-core/crates/android` 的符号指向 `com.lx.music.*`，其中只有 `musicsource.MusicSourceBridge`（`liblx_music_android.so`）已接线，供 RN 模块 `RustSource` 使用。
+
+### 3.1.1 原生音源 / 音乐平台登录不可用
+
+| 检查项 | 说明 |
+| --- | --- |
+| `jniLibs/<abi>/liblx_music_android.so` 是否存在 | 缺它 = `native` 音源与「设置 → 其他 → 音乐源账号」全部停用；`auto-build.yml` 不编译 Rust，用它产出的包测原生功能前必须确认该库已打进 APK |
+| `NativeModules.RustSource` / `CredentialStore` 是否就绪 | JS 侧 `isNativeSourceReady()` 与 `isCredentialStoreAvailable()` 为假时会自动回退到 JS 音源路径，UI 不报错也不闪退 |
+| Android 版本 < 6.0 | `CredentialStore` 依赖 Keystore AES-GCM，低版本按“不可用”处理，凭据无法保存 |
+| 登录卡片根本不显示 | 四个平台（QQ / 网易云 / 酷狗 / 酷我）**都已登录**时该卡片整体收起，属预期行为；确认方式是凭据文件 `shared_prefs/credential_secure.xml` 出现对应键名 |
+| 酷我为什么没有扫码按钮 | 官方没有 Web 扫码登录接口，只提供 Cookie 导入（界面已写明） |
+| 汽水音乐去哪了 | 曾在 `rust-core` 实现 ByteDance Passport 扫码，因 `check_qrconnect` 在出口 IP 层被持续限流无法验证，已在 v1.9.4-preview 阶段整体移除；重新接入前先看 [Music-Sources](Music-Sources) 第 4 节的告警 |
 
 ### 3.2 音源 JNI 总返回空
 

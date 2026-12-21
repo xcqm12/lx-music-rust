@@ -17,7 +17,7 @@
 | 播放器 | [lyswhut 维护的 react-native-track-player fork](https://github.com/lyswhut/react-native-track-player)（Media3/ExoPlayer），`src/plugins/player/service.ts` 注册 Remote 事件 |
 | 原生模块 | 7 个 React Native `NativeModules` 包（Cache / Lyric / Utils / Crypto / UserApi / RustBridge / LXMusicCore） |
 | Rust 核心（已发布） | `src/rust/` → `liblx_music_core.so`（JNI 40 个导出函数） |
-| Rust 下一代 | `rust-core/` 工作区（5 个 crate），**尚未接入 APK** |
+| Rust 下一代 | `rust-core/` 工作区（5 个 crate）；`crates/android` 已作为 `liblx_music_android.so` 接入（原生音源 + 账号登录），播放器/歌词桥尚未接线 |
 | 许可证 | Apache-2.0 + 补充协议 |
 
 ## 最重要的三件事
@@ -74,7 +74,7 @@ flowchart TB
 
     subgraph Rust["Rust"]
         R1["liblx_music_core.so<br/>src/rust · 已发布"]
-        R2["rust-core/ 工作区<br/>未接入"]
+        R2["rust-core/ 工作区<br/>crates/android 已接入"]
     end
 
     Screens --> Store --> Core

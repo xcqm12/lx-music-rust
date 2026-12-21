@@ -1,9 +1,9 @@
-//! 登录真机验证台：跑通 QQ / 网易云 / 汽水的扫码全流程与酷我等平台的 Cookie 登录校验。
+//! 登录真机验证台：跑通 QQ / 网易云的扫码全流程与酷我等平台的 Cookie 登录校验。
 //! 二维码过期自动续发，直到扫码成功或总时长用尽。
-//! 只输出账号昵称与密钥长度，绝不打印 cookie / musickey / MUSIC_U / sessionid 等敏感值。
+//! 只输出账号昵称与密钥长度，绝不打印 cookie / musickey / MUSIC_U 等敏感值。
 
 use base64::Engine;
-use music_source::{kw_auth, qishui_auth, qq_auth, wy_auth};
+use music_source::{kw_auth, qq_auth, wy_auth};
 use reqwest::Client;
 use std::env;
 use std::fs;
@@ -12,9 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const ROUND_WAIT: u64 = 200;
 
-/// 轮询间隔：汽水 passport 的 check_qrconnect 有请求数频控，用 QS_POLL_MS 拉长节奏
+/// 轮询间隔：部分平台的扫码轮询接口有请求数频控，用 POLL_MS 拉长节奏
 fn poll_interval() -> Duration {
-    env::var("QS_POLL_MS")
+    env::var("POLL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_millis)
@@ -65,8 +65,8 @@ where
 {
     let started = Instant::now();
     let mut last = String::new();
-    // 汽水的 check_qrconnect 只有十几次额度，出码后先等用户扫完再开始轮询能省下大半
-    if let Some(delay) = env::var("QS_FIRST_POLL_MS")
+    // 出码后先等用户扫完再开始轮询，能省下大半请求额度
+    if let Some(delay) = env::var("FIRST_POLL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .map(Duration::from_millis)
@@ -184,51 +184,6 @@ async fn qr_wy(client: &Client) -> bool {
     true
 }
 
-async fn qr_qs(client: &Client) -> bool {
-    let created = match qishui_auth::create_qr_login(client).await {
-        Ok(v) => v,
-        Err(err) => {
-            println!("汽水出码失败 {err}");
-            return false;
-        }
-    };
-    let path = artifact("qs_qr_url.txt");
-    if let Err(err) = fs::write(&path, &created.url) {
-        println!("汽水二维码写入失败 {err}");
-        return false;
-    }
-    println!("汽水二维码内容 → {}（{}s 内有效）", path.display(), created.expires_at - now_secs());
-
-    let key = created.key.clone();
-    let cred = match poll("qs", ROUND_WAIT, || {
-        let client = client.clone();
-        let key = key.clone();
-        Box::pin(async move {
-            match qishui_auth::check_qr_login(&client, &key).await {
-                Ok(res) => (res.status, res.message, res.credential),
-                Err(err) => ("failed".to_string(), err.to_string(), None),
-            }
-        })
-    })
-    .await
-    {
-        Poll::LoggedIn(v) => v,
-        Poll::Retry => return false,
-    };
-    println!("RESULT qs qr-success {}", secret("sessionid", &cred.sessionid));
-    match qishui_auth::validate_and_refresh(client, &cred).await {
-        Ok(res) => println!(
-            "RESULT qs profile-ok {} nickname={} vip={} {}",
-            secret("userid", &res.info.userid),
-            res.info.nickname,
-            res.info.vip,
-            secret("cookie", &res.credential.cookie)
-        ),
-        Err(err) => println!("RESULT qs profile-failed {err}"),
-    }
-    true
-}
-
 async fn qr_watch(platform: &str, budget: u64) {
     let client = http_client();
     let started = Instant::now();
@@ -239,9 +194,8 @@ async fn qr_watch(platform: &str, budget: u64) {
         let ok = match platform {
             "qq" => qr_qq(&client).await,
             "wy" => qr_wy(&client).await,
-            "qs" => qr_qs(&client).await,
             other => {
-                println!("未知平台 {other}（支持 qq / wy / qs）");
+                println!("未知平台 {other}（支持 qq / wy）");
                 return;
             }
         };
@@ -252,43 +206,6 @@ async fn qr_watch(platform: &str, budget: u64) {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     println!("RESULT {platform} not-scanned（{budget}s 内未完成扫码）");
-}
-
-/// 抓汽水扫码确认页的 HTML，列出它加载的 JS，用于还原官方轮询参数
-async fn qs_page() {
-    let client = http_client();
-    let created = match qishui_auth::create_qr_login(&client).await {
-        Ok(v) => v,
-        Err(err) => return println!("RESULT qs page-create-failed {err}"),
-    };
-    println!("RESULT qs qr-created urlLen={} tokenLen={}", created.url.chars().count(), created.key.chars().count());
-    let resp = match client
-        .get(&created.url)
-        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-        .send()
-        .await
-    {
-        Ok(v) => v,
-        Err(err) => return println!("RESULT qs page-fetch-failed {err}"),
-    };
-    let status = resp.status().as_u16();
-    let text = resp.text().await.unwrap_or_default();
-    let path = artifact("qs_scan_page.html");
-    if let Err(err) = fs::write(&path, &text) {
-        println!("RESULT qs page-write-failed {err}");
-    }
-    println!("RESULT qs page http={status} body={}B → {}", text.len(), path.display());
-    let re = regex::Regex::new(r#"["']([^"'<>]*\.js(?:\?[^"']*)?)["']"#).expect("invalid js regex");
-    let mut seen: Vec<String> = Vec::new();
-    for cap in re.captures_iter(&text) {
-        let src = cap[1].to_string();
-        if !seen.contains(&src) {
-            seen.push(src);
-        }
-    }
-    for src in seen.iter().take(25) {
-        println!("JS {src}");
-    }
 }
 
 async fn cookie_mode(platform: &str, file: &str) {
@@ -318,16 +235,6 @@ async fn cookie_mode(platform: &str, file: &str) {
                 }
             }
         },
-        "qs" => match qishui_auth::parse_cookie(&raw) {
-            Err(err) => println!("RESULT qs cookie-parse-failed {err}"),
-            Ok(cred) => {
-                println!("RESULT qs cookie-parsed {}", secret("sessionid", &cred.sessionid));
-                match qishui_auth::validate_and_refresh(&client, &cred).await {
-                    Ok(res) => println!("RESULT qs profile-ok nickname={} vip={} {}", res.info.nickname, res.info.vip, secret("userid", &res.info.userid)),
-                    Err(err) => println!("RESULT qs profile-failed {err}"),
-                }
-            }
-        },
         "kw" => match kw_auth::parse_cookie(&raw) {
             Err(err) => println!("RESULT kw cookie-parse-failed {err}"),
             Ok(cred) => {
@@ -338,7 +245,7 @@ async fn cookie_mode(platform: &str, file: &str) {
                 }
             }
         },
-        other => println!("未知平台 {other}（支持 qq / wy / qs / kw）"),
+        other => println!("未知平台 {other}（支持 qq / wy / kw）"),
     }
 }
 
@@ -351,12 +258,11 @@ fn main() {
             let budget: u64 = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(600);
             runtime.block_on(qr_watch(&platform, budget));
         }
-        Some("qs-page") => runtime.block_on(qs_page()),
         Some("cookie") => {
             let platform = args.get(1).map(String::as_str).unwrap_or("");
             let file = args.get(2).map(String::as_str).unwrap_or("");
             runtime.block_on(cookie_mode(platform, file));
         }
-        _ => println!("用法: login_probe qr <qq|wy|qs> [总秒数] | login_probe cookie <qq|wy|qs|kw> <cookie文件> | login_probe qs-page"),
+        _ => println!("用法: login_probe qr <qq|wy> [总秒数] | login_probe cookie <qq|wy|kw> <cookie文件>"),
     }
 }

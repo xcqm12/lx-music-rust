@@ -27,13 +27,6 @@ import {
   qqQrCreate,
   qqRefreshCredential,
   qqSetCredential,
-  qsClearCredential,
-  qsGetCredential,
-  qsParseCookie,
-  qsSetCredential,
-  qsValidate,
-  qsQrCheck,
-  qsQrCreate,
   wyClearCredential,
   wyGetCredential,
   wyParseCookie,
@@ -46,8 +39,6 @@ import {
   type KwCredential,
   type QqCredential,
   type QqQrCheckResult,
-  type QsCredential,
-  type QsQrCheckResult,
   type WyCredential,
   type WyQrCheckResult,
 } from '@/utils/nativeModules/rustSource'
@@ -73,7 +64,6 @@ export interface MusicAuthSnapshot {
   kg: AuthAccountView
   kw: AuthAccountView
   wy: AuthAccountView
-  qishui: AuthAccountView
 }
 
 export type AuthProvider = keyof MusicAuthSnapshot
@@ -85,7 +75,7 @@ export interface KgQrSession {
   expiresAt: number
 }
 
-/** 前端渲染二维码的会话（网易云/汽水由链接本地生成 PNG） */
+/** 前端渲染二维码的会话（网易云由链接本地生成 PNG） */
 export interface AuthQrSession {
   key: string
   imageDataUrl: string
@@ -115,7 +105,6 @@ let snapshot: MusicAuthSnapshot = {
   kg: createEmptyView(),
   kw: createEmptyView(),
   wy: createEmptyView(),
-  qishui: createEmptyView(),
 }
 const listeners = new Set<() => void>()
 
@@ -200,18 +189,6 @@ const wyView = (cred: WyCredential): Partial<AuthAccountView> => ({
   validatedAt: toMillis(cred.validatedAt),
 })
 
-const qsIsLoggedIn = (cred: QsCredential | null): cred is QsCredential =>
-  !!cred && !!cred.cookie && /(?:^|;\s*)(?:sessionid|sessionid_ss|sid_tt|sid_guard)=/.test(cred.cookie)
-
-const qsView = (cred: QsCredential): Partial<AuthAccountView> => ({
-  loggedIn: true,
-  nickname: cred.nickname ?? '',
-  avatar: cred.avatar ?? '',
-  accountId: cred.userid ?? '',
-  vip: !!cred.vip,
-  validatedAt: toMillis(cred.validatedAt),
-})
-
 const signedOutView = (): Partial<AuthAccountView> => ({
   loggedIn: false,
   nickname: '',
@@ -226,7 +203,6 @@ let qqCred: QqCredential | null = null
 let kgCred: KgCredential | null = null
 let kwCred: KwCredential | null = null
 let wyCred: WyCredential | null = null
-let qsCred: QsCredential | null = null
 
 const persistCredential = async(key: CredentialKey, cred: unknown): Promise<boolean> => {
   return await saveStoredCredential(key, JSON.stringify(cred))
@@ -677,104 +653,6 @@ export const logoutWy = async(): Promise<void> => {
 }
 
 // ---------------------------------------------------------------------------
-// 汽水音乐（Cookie 导入 / 扫码登录 + luna/pc/me 探活）
-// ---------------------------------------------------------------------------
-
-const applyQsCredential = async(cred: QsCredential | null): Promise<void> => {
-  qsCred = cred
-  if (cred && qsIsLoggedIn(cred)) {
-    await persistCredential('qs', cred)
-    patch('qishui', { ...qsView(cred), loaded: true })
-  } else {
-    await clearStoredCredential('qs')
-    patch('qishui', { ...signedOutView(), loaded: true })
-  }
-}
-
-export const loginQsWithCookie = async(cookie: string): Promise<void> => {
-  const trimmed = cookie.trim()
-  if (!trimmed) throw new Error('Cookie 不能为空')
-  patch('qishui', { busy: true, error: '', notice: '' })
-  try {
-    const parsed = await qsParseCookie(trimmed)
-    const set = await qsSetCredential(parsed)
-    qsCred = set
-    patch('qishui', { ...qsView(set), loaded: true })
-    const res = await qsValidate()
-    qsCred = res.credential
-    await persistCredential('qs', res.credential)
-    patch('qishui', { ...qsView(res.credential), error: '' })
-  } catch (err) {
-    const msg = errorMessage(err)
-    const current = await qsGetCredential().catch(() => null)
-    if (current == null) await applyQsCredential(null)
-    patch('qishui', { error: msg })
-    throw new Error(msg)
-  } finally {
-    patch('qishui', { busy: false })
-  }
-}
-
-/** 生成汽水登录二维码（链接由前端渲染成 PNG） */
-export const createQsQrLogin = async(): Promise<AuthQrSession> => {
-  patch('qishui', { error: '', notice: '' })
-  try {
-    const res = await qsQrCreate()
-    return {
-      key: res.key,
-      imageDataUrl: createQrDataUrl(res.url),
-      url: res.url,
-      expiresAt: res.expiresAt,
-    }
-  } catch (err) {
-    const msg = errorMessage(err)
-    patch('qishui', { error: msg })
-    throw new Error(msg)
-  }
-}
-
-export const checkQsQrLogin = async(key: string): Promise<QsQrCheckResult> => {
-  const res = await qsQrCheck(key)
-  if (res.status === 'success' && res.credential) {
-    await applyQsCredential(res.credential)
-    patch('qishui', { error: '', notice: '' })
-  }
-  return res
-}
-
-export const validateQs = async(): Promise<void> => {
-  if (!qsIsLoggedIn(qsCred) || snapshot.qishui.busy) return
-  patch('qishui', { busy: true })
-  try {
-    const res = await qsValidate()
-    // eslint-disable-next-line require-atomic-updates
-    qsCred = res.credential
-    await persistCredential('qs', res.credential)
-    patch('qishui', { ...qsView(res.credential), error: '' })
-  } catch (err) {
-    const msg = errorMessage(err)
-    const current = await qsGetCredential().catch(() => null)
-    if (current == null) await applyQsCredential(null)
-    patch('qishui', { error: msg })
-  } finally {
-    patch('qishui', { busy: false })
-  }
-}
-
-export const logoutQs = async(): Promise<void> => {
-  if (snapshot.qishui.busy) return
-  patch('qishui', { busy: true, error: '', notice: '' })
-  try {
-    await qsClearCredential()
-    await applyQsCredential(null)
-  } catch (err) {
-    patch('qishui', { error: errorMessage(err) })
-  } finally {
-    patch('qishui', { busy: false })
-  }
-}
-
-// ---------------------------------------------------------------------------
 // 初始化 + 保活
 // ---------------------------------------------------------------------------
 
@@ -788,7 +666,6 @@ const CREDENTIAL_KEYS: Record<AuthProvider, CredentialKey> = {
   kg: 'kg',
   kw: 'kw',
   wy: 'wy',
-  qishui: 'qs',
 }
 
 const loadStoredProvider = async(provider: AuthProvider): Promise<void> => {
@@ -824,15 +701,6 @@ const loadStoredProvider = async(provider: AuthProvider): Promise<void> => {
       const set = await wySetCredential(cred)
       wyCred = set
       patch('wy', { ...wyView(set), loaded: true })
-    } else if (provider === 'qishui') {
-      const cred = parsed as QsCredential
-      if (!qsIsLoggedIn(cred)) {
-        await clearStoredCredential(key)
-        return
-      }
-      const set = await qsSetCredential(cred)
-      qsCred = set
-      patch('qishui', { ...qsView(set), loaded: true })
     } else {
       const cred = parsed as KwCredential
       if (!kwIsLoggedIn(cred)) {
@@ -856,11 +724,10 @@ const runKeepalive = async(): Promise<void> => {
   if (kgIsLoggedIn(kgCred)) jobs.push(validateKg())
   if (kwIsLoggedIn(kwCred)) jobs.push(validateKw())
   if (wyIsLoggedIn(wyCred)) jobs.push(validateWy())
-  if (qsIsLoggedIn(qsCred)) jobs.push(validateQs())
   await Promise.allSettled(jobs)
 }
 
-const PROVIDERS: AuthProvider[] = ['qq', 'kg', 'kw', 'wy', 'qishui']
+const PROVIDERS: AuthProvider[] = ['qq', 'kg', 'kw', 'wy']
 
 export const initMusicAuth = async(): Promise<void> => {
   if (inited) return

@@ -8,7 +8,6 @@ pub mod kg_auth;
 pub mod kw_auth;
 pub mod cookies;
 pub mod wy_auth;
-pub mod qishui_auth;
 
 use async_trait::async_trait;
 use common::{MusicInfo, MusicQuality, MusicSource, Result};

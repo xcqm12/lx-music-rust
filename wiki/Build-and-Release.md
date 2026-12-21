@@ -19,11 +19,21 @@
 # 1) JS 依赖
 npm ci
 
-# 2) 编译 Rust 核心（必须是 src/rust，不是 rust-core）
+# 2) 编译播放器/歌词核心（src/rust）
 cd src/rust
 cargo ndk -t armeabi-v7a -t arm64-v8a -o ../../android/app/src/main/jniLibs build --release
-# 输出：android/app/src/main/jniLibs/armeabi-v7a/liblx_music_core.so
-#       android/app/src/main/jniLibs/arm64-v8a/liblx_music_core.so
+# 输出：android/app/src/main/jniLibs/{armeabi-v7a,arm64-v8a}/liblx_music_core.so
+
+# 2b) 编译原生音源 + 音乐平台登录（rust-core 工作区，包名 lx-music-android）
+cd ../../rust-core
+cargo ndk -t armeabi-v7a -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p lx-music-android
+# 输出：android/app/src/main/jniLibs/{armeabi-v7a,arm64-v8a}/liblx_music_android.so
+cd ..
+
+# Windows 主机上 rust-core 的交叉链接需要 --target 垫片：直接把
+# CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER 指向 NDK 的 clang.exe 会在链接期报
+# `lld: error: unknown argument: -z`（宿主 triple 未带上），需要用一个小程序
+# 先补 `--target=aarch64-linux-android21` 再转发参数；Linux/macOS 上 cargo-ndk 无此问题。
 
 # 3) 打包 APK
 cd ../../android
@@ -69,8 +79,8 @@ npm run build-test                         # 仅打 JS bundle 的快速构建检
 | 工作流 | 触发 | 做什么 |
 | --- | --- | --- |
 | `release.yml`（"Build"） | push `main` / `lx-music-rust-old` | 编译 Rust（ARM 双架构）→ 签名的 Release APK → 签名校验 → 打 tag → 上传 Artifacts → 创建 GitHub Release |
-| `auto-build.yml`（"Auto Build"） | push `main`、`workflow_dispatch` | 仅 `assembleRelease` 并上传 Artifacts（不编译 Rust、不建 Release） |
-| `beta-pack.yml`（"Build Beta"） | push `beta` | 构建并上传 Artifacts（beta 渠道试包） |
+| `auto-build.yml`（"Auto Build"） | push `main`、`workflow_dispatch` | 仅 `assembleRelease` 并上传 Artifacts（**不编译 Rust**、不建 Release） |
+| `beta-pack.yml`（"Build Beta"） | push `beta` | 编译两套 `.so`（`src/rust` + `rust-core`）→ 签名 Release APK → 上传 Artifacts（测试版试包） |
 | `build-test.yml`（"Run build test"） | PR 到 `dev` | Node 20 + `npm ci` + `npm run lint` + `npm run build-test` |
 | `publish-version-info.yml` | Release `published`、`workflow_dispatch` | 用 `secrets.PAT` 对 `lyswhut/lx-music-mobile-version-info` 发 `repository-dispatch`（未配置 PAT 时跳过） |
 
@@ -147,7 +157,7 @@ node scripts/gen-report-token.mjs --token <PAT>       # 写入 src/config/report
 | 现象 | 原因 / 解决 |
 | --- | --- |
 | `mergeReleaseNativeLibs` 失败 / 找不到 `.so` | 没有先编译 `src/rust`，或把 `jniLibs.srcDirs` 改到了 `target` 目录 |
-| 运行时报 `UnsatisfiedLinkError` 或 Rust 功能静默不可用 | ABI 未包含 `liblx_music_core.so`（当前仓库只提交了 `arm64-v8a`）；`RustBridgeKotlin` 会降级不崩溃，但功能停用 |
+| 运行时报 `UnsatisfiedLinkError` 或 Rust 功能静默不可用 | `.gitignore` 含 `*.so`，仓库**不提交任何原生库**：`liblx_music_core.so` 缺失时 `RustBridgeKotlin` 降级（播放器/歌词回退 JS），`liblx_music_android.so` 缺失时 `RustSource` 报不可用（`native` 音源与音乐平台登录停用）；两者都不闪退 |
 | 发布流程报 `Release APK 使用了 debug 签名` | `KEYSTORE_*` secrets 不完整；补全后重跑 |
 | 覆盖安装旧版失败 | 新旧 APK 签名证书不同（换过 keystore）。更换证书前必须先更新服务器白名单，见 [Security](Security) |
 | `cargo ndk` 报错找不到 target | 未执行 `rustup target add aarch64-linux-android armv7-linux-androideabi` 或未装 cargo-ndk |

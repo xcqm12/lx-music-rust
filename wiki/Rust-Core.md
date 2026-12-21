@@ -4,10 +4,10 @@
 
 | | `src/rust/` | `rust-core/` |
 | --- | --- | --- |
-| 状态 | **已发布**，编译进 APK 的 `liblx_music_core.so` | 下一代工作区，**未接入** |
+| 状态 | **已发布**，编译进 APK 的 `liblx_music_core.so` | 工作区；`crates/android` 已编译为 `liblx_music_android.so` 接入 APK（原生音源 + 音乐平台账号登录），player / lyric 桥尚未被 RN 侧调用 |
 | Cargo 包 | 单 crate `lx-music-core`（lib `lx_music_core`，约 6,600 行含测试） | 工作区，7 个 crate（约 7,200 行） |
-| JNI 目标类 | `cn.toside.music.mobile.RustBridge`（40 个导出符号） | `com.lx.music.core.RustCoreBridge` / `PlayerBridge` / `MusicSourceBridge` / `LyricBridge`（无 Kotlin 声明） |
-| 调用方 | `RustBridgeKotlin.kt` → `LXMusicCoreModule.kt`（RN 模块 `LXMusicCore`） | 无 |
+| JNI 目标类 | `cn.toside.music.mobile.RustBridge`（40 个导出符号） | `com.lx.music.musicsource.MusicSourceBridge`（**已接线**，`RustSourceModule.kt` 声明并调用）；`core.RustCoreBridge` / `player.PlayerBridge` / `lyric.LyricBridge` 三个仍无 Kotlin 声明 |
+| 调用方 | `RustBridgeKotlin.kt` → `LXMusicCoreModule.kt`（RN 模块 `LXMusicCore`） | `MusicSourceBridge.kt` → `RustSourceModule.kt`（RN 模块 `RustSource`）→ `utils/nativeModules/rustSource.ts` → `core/musicAuth.ts` 与 `musicSdk/native-source.ts` |
 | 音源 | kw / kg / mg 原生 + tx / wy（JS 占位） | kw / kg / mg / tx / wy 五源原生 |
 | 音频 | Symphonia 解码 + PCM 缓冲队列（供 AudioTrack 拉取） | CPAL 输出 + Symphonia + rubato 重采样 + ringbuf |
 | 测试 | 128 单元测试 + 19 端到端测试 | 各 crate 单测 + `tests/fixtures/` 样本 |
@@ -107,7 +107,7 @@ cargo ndk -t armeabi-v7a -t arm64-v8a -o ../../android/app/src/main/jniLibs buil
 ```
 
 - release profile：`opt-level = 3`、`lto = true`、`codegen-units = 1`、`strip = true`（显著减小 `.so` 体积）。
-- 输出：`android/app/src/main/jniLibs/<abi>/liblx_music_core.so`。仓库中当前只提交了 `arm64-v8a` 预编译产物，CI 会为两个 ABI 重新编译。
+- 输出：`android/app/src/main/jniLibs/<abi>/liblx_music_core.so`。`.gitignore` 含 `*.so`，两个原生库都不入库，本地 `cargo ndk` 或 CI（`release.yml` / `beta-pack.yml`）必须重新编译出 `armeabi-v7a` + `arm64-v8a` 两份。
 - 测试规模：128 个单元测试（`cargo test`）+ `tests/e2e_full_pipeline.rs` 中 19 个端到端测试（覆盖初始化、播放、歌词、解码、音源、加密、并发）。
 - 需要 JS 源能力时：`cargo ndk --features js-engine ...`（会引入 rquickjs 与 bindgen 构建开销；CI 当前未启用）。
 
@@ -128,7 +128,7 @@ flowchart TB
     subgraph Biz["业务 crate"]
         P["player<br/>AudioEngine(CPAL+Symphonia)<br/>Decoder · Playlist · Events"]
         L["lyric<br/>Parser(LRC/KRC/YRC/QRC) · Sync · Manager · Types"]
-        S["music-source<br/>kuwo · kugou · qq_music · netease · migu<br/>crypto · utils"]
+        S["music-source<br/>kuwo · kugou · qq_music · netease · migu<br/>qq_auth · kg_auth · kw_auth · wy_auth · cookies<br/>crypto · utils"]
     end
     CM["common<br/>models · error · utils"]
     B1 --> P & L & S
@@ -145,8 +145,8 @@ flowchart TB
 | `common` | 纯 Rust | 把模型/错误/工具独立成 crate |
 | `player` | `cpal`（桌面/Android 音频输出抽象）、`symphonia`、`rubato`（重采样）、`ringbuf` | 从"状态机 + PCM 队列"升级为带真实音频输出引擎；`playlist.rs` 独立 |
 | `lyric` | — | 支持 LRC / KRC / YRC / QRC 四种格式，`types.rs` / `parser.rs` / `sync.rs` / `manager.rs` 分层 |
-| `music-source` | reqwest、aes、cbc、hmac、sha2、rand | 五源全部原生（新增 QQ 按 `tx_qrc.json` 解密、网易 eapi/weapi 加密）；`sources/` 模块化 |
-| `android` | `jni` | 导出符号前缀为 `Java_com_lx_music_*`，对应一套已不存在的 `com.lx.music.*` Kotlin 包（早期 Jetpack Compose 版本残留），**当前应用没有对应 Java/Kotlin 类** |
+| `music-source` | reqwest、aes、cbc、hmac、sha2、rand | 五源全部原生（QQ 按 `tx_qrc.json` 解密、网易 eapi/weapi 加密）；`sources/` 模块化；`{qq,kg,kw,wy}_auth.rs` 实现平台登录态（出码 / 轮询 / 凭据换发 / 保活探活） |
+| `android` | `jni`、`android_logger`、`tokio` | 导出符号前缀为 `Java_com_lx_music_*`；`musicsource.MusicSourceBridge` 一侧已在 `android/app/src/main/java/com/lx/music/musicsource/MusicSourceBridge.kt` 声明并由 `RustSourceModule.kt` 调用，其余三个桥类（`core/player/lyric`）没有 Kotlin 声明，符号闲置 |
 
 测试夹具（`rust-core/tests/fixtures/`）：
 
@@ -154,23 +154,26 @@ flowchart TB
 - `mg_mrc.json`：咪咕 MRC 加密歌词样本
 - `tx_qrc.json`：QQ 音乐 QRC 加密歌词样本
 
-接入 APK 之前需要完成的工作（详见 [Roadmap](Roadmap)）：
+接线进度（详见 [Roadmap](Roadmap)）：
 
-1. 在 `android/app/src/main/java` 新建 `com.lx.music.*` 桥接类（或把 JNI 符号改成 `cn.toside.music.mobile.*`）；
-2. 决定与现有 RN / TrackPlayer / JS musicSdk 的替换边界（至少需要一套与 `LXMusicCoreModule` 同形的 RN 接口）；
-3. 为 `music-source` 的网络调用适配 Android 运行时（TLS、DNS、后台线程/协程调度）；
-4. 补充 `cargo ndk` 交叉编译验证与 `.so` 体积评估（CPAL/rubato 会显著增加体积）。
+1. ✅ `com.lx.music.musicsource.MusicSourceBridge` 已有 Kotlin 声明，并由 `RustSourceModule.kt`（RN 模块 `RustSource`）包装成 Promise 接口，在 `LXMusicPackage.kt` 注册；
+2. ✅ 与 JS musicSdk 的替换边界采用“包装而非替换”：`musicSdk/index.js` 的 `wrapSource()` 在 `common.apiSource === 'native'` 且原生就绪时把五源的搜索 / 取 URL / 歌词 / 封面改派到 `musicSdk/native-source.ts`；播放器仍由 `react-native-track-player` 承担；
+3. ✅ `music-source` 的网络调用跑在 crate 内共享的 `tokio` runtime + `reqwest`（rustls）上，JNI 调用在 Kotlin 侧的单线程 worker 里 `block_on`，单步 20s 超时、跨源 60s，全部 `catch_unwind`；
+4. ⏳ `player` / `lyric` / `core` 三个桥仍未接线（CPAL/rubato 与现有 TrackPlayer 的边界待定）；`.so` 体积评估与双 ABI 交叉编译已进入 CI（见 [Build-and-Release](Build-and-Release)）。
+
+凭据的加解密**不在 Rust 侧**：Rust 只在进程内存里持有登录态，落盘交给 `CredentialStoreModule.kt` 的 Android Keystore AES-256-GCM（见 [Security](Security) 第 6 节）。
 
 ---
 
 ## 三、两套 Rust 与 JS 主干的对比一览
 
-| 能力 | JS 主干（当前生效） | `src/rust`（已打包） | `rust-core`（未接入） |
+| 能力 | JS 主干（当前生效） | `src/rust`（`liblx_music_core.so`） | `rust-core`（`liblx_music_android.so`，音源/登录已接线） |
 | --- | --- | --- | --- |
-| 搜索 / URL / 歌单 | `utils/musicSdk/*` | 原生源已写，JNI 未路由；JS 源需 `js-engine` | 五源原生（待接线） |
+| 搜索 / URL / 歌单 | `utils/musicSdk/*`（默认路径） | 原生源已写，JNI 未路由；JS 源需 `js-engine` | **五源原生，已接线**（`native` 音源，可选启用） |
 | 播放 | `react-native-track-player` + `core/player` | `PlayerEngine` 状态机（JNI 可用） | `AudioEngine`（CPAL） |
 | 歌词解析 | `lrc-file-parser` + `core/lyric.ts` | `LyricEngine`（JNI 可用） | 四格式解析器 + 管理器 |
 | 解码输出 | ExoPlayer 内置 | Symphonia + PCM 队列（Kotlin 未声明） | Symphonia + rubato + CPAL + ringbuf |
 | 加密 | JS 实现 + `CryptoModule`（RSA/AES） | `crypto_utils.rs` | `music-source/src/crypto.rs` |
+| 平台账号登录 | 无（依赖 Cookie 手工导入） | 无 | `{qq,kg,kw,wy}_auth.rs` + JNI，凭据由 Keystore 加密落盘 |
 
 **维护原则**：改动 Rust 相关代码前，先确认你要改的是哪一套；CI 构建的永远是 `src/rust`（`release.yml` 注释明确写了这一点）。

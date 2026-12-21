@@ -10,16 +10,13 @@ import { useI18n } from '@/lang'
 import {
   checkKgQrLogin,
   checkQqQrLogin,
-  checkQsQrLogin,
   checkWyQrLogin,
   createKgQrLogin,
   createQqQrLogin,
-  createQsQrLogin,
   createWyQrLogin,
   getMusicAuthSnapshot,
   loginKwWithCookie,
   loginQqWithCookie,
-  loginQsWithCookie,
   loginWyWithCookie,
   subscribeMusicAuth,
   type AuthQrSession,
@@ -134,11 +131,9 @@ export default memo(() => {
   const [qqCookie, setQqCookie] = useState('')
   const [kwCookie, setKwCookie] = useState('')
   const [wyCookie, setWyCookie] = useState('')
-  const [qsCookie, setQsCookie] = useState('')
   const [qqQr, setQqQr] = useState(false)
   const [kgQr, setKgQr] = useState(false)
   const [wyQr, setWyQr] = useState(false)
-  const [qsQr, setQsQr] = useState(false)
 
   const qrLabels: QrLabels = {
     create: t('setting__other_account_qr'),
@@ -171,29 +166,18 @@ export default memo(() => {
     }).catch(() => {})
   }, [wyCookie])
 
-  const handleQsLogin = useCallback(() => {
-    if (!qsCookie.trim()) return
-    void loginQsWithCookie(qsCookie).then(() => {
-      setQsCookie('')
-      setQsQr(false)
-    }).catch(() => {})
-  }, [qsCookie])
-
   const checkKg = useCallback(async(key: string) => checkKgQrLogin(key), [])
   const checkQq = useCallback(async(key: string) => checkQqQrLogin(key), [])
   const checkWy = useCallback(async(key: string) => checkWyQrLogin(key), [])
-  const checkQs = useCallback(async(key: string) => checkQsQrLogin(key), [])
   const kgLoggedIn = useCallback(() => { setKgQr(false) }, [])
   const qqLoggedIn = useCallback(() => { setQqQr(false) }, [])
   const wyLoggedIn = useCallback(() => { setWyQr(false) }, [])
-  const qsLoggedIn = useCallback(() => { setQsQr(false) }, [])
 
   const showQq = auth.qq.loaded && !auth.qq.loggedIn
   const showKg = auth.kg.loaded && !auth.kg.loggedIn
   const showKw = auth.kw.loaded && !auth.kw.loggedIn
   const showWy = auth.wy.loaded && !auth.wy.loggedIn
-  const showQs = auth.qishui.loaded && !auth.qishui.loggedIn
-  if (!showQq && !showKg && !showKw && !showWy && !showQs) return null
+  if (!showQq && !showKg && !showKw && !showWy) return null
 
   const cardStyle = { ...styles.card, backgroundColor: theme['c-content-background'] }
   const inputStyle = {
@@ -344,45 +328,6 @@ export default memo(() => {
           )
         : null}
 
-      {showQs
-        ? (
-            <View style={cardStyle}>
-              <Text size={14} style={styles.cardTitle}>{t('setting__other_account_qishui')}</Text>
-              {qsQr
-                ? (
-                    <QrBlock
-                      theme={theme}
-                      labels={{ ...qrLabels, wait: t('setting__other_account_qishui_scan_hint') }}
-                      create={createQsQrLogin}
-                      check={checkQs}
-                      onLogged={qsLoggedIn}
-                      onCancel={qsLoggedIn}
-                    />
-                  )
-                : (
-                    <View style={styles.btnRow}>
-                      <Button onPress={() => { setQsQr(true) }}>{t('setting__other_account_qr')}</Button>
-                    </View>
-                  )}
-              <View style={styles.inputWrap}>
-                <Input
-                  value={qsCookie}
-                  onChangeText={setQsCookie}
-                  multiline
-                  placeholder={t('setting__other_account_cookie_placeholder')}
-                  style={inputStyle}
-                />
-              </View>
-              <View style={styles.btnRow}>
-                <Button disabled={auth.qishui.busy || !qsCookie.trim()} onPress={handleQsLogin}>
-                  {t('setting__other_account_qishui_import')}
-                </Button>
-              </View>
-              {auth.qishui.error ? <Text size={12} color={DANGER_COLOR} style={styles.error}>{auth.qishui.error}</Text> : null}
-              <Text size={12} style={styles.hint} color={theme['c-font-label']}>{t('setting__other_account_qishui_hint')}</Text>
-            </View>
-          )
-        : null}
     </SubTitle>
   )
 })

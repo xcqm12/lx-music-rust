@@ -1,6 +1,6 @@
 # 安全与防重打包
 
-本 fork 增加了两层防逆向校验（本地 + 服务器端）以及一套带中转的错误上报通道。所有机制遵循 **fail-open**（失败放行，绝不误伤正常安装）原则。
+本 fork 增加了两层防逆向校验（本地 + 服务器端）、一套带中转的错误上报通道，以及音乐平台账号凭据的 Keystore 静态加密（见第 6 节）。防重打包机制遵循 **fail-open**（失败放行，绝不误伤正常安装）原则。
 
 ## 1. 双层校验总览
 
@@ -126,3 +126,26 @@ flowchart TB
 | 中间人劫持上报/校验 | SSH 主机密钥指纹校验、HTTPS 中转 | 依赖中转域名与证书安全 |
 | 刷 Issue | 客户端 6h/30min 节流 + 无新错误闸门；服务端频率限制与判重 | — |
 | 本地日志泄露搜索隐私 | 面包屑只记长度/来源/页数，不记关键词 | 错误栈中可能间接含 URL 参数 |
+| 设备丢失后音乐账号凭据被提取 | 凭据以 Android Keystore 内不可导出的 AES-256-GCM 密钥加密落盘（第 6 节） | 应用在自己进程内仍可解密；已 root 且系统 Keystore 后端为软件实现时保护强度下降 |
+
+## 6. 音乐账号凭据存储（Keystore 静态加密）
+
+设置 → 其他 → 音乐源账号 登录得到的凭据（`tx` / `wy` / `kg` / `kw`，见 [Music-Sources](Music-Sources) 第 4 节）**不会以明文落到任何可读文件**：
+
+```text
+TS      src/core/credentialStore.ts   → NativeModules.CredentialStore（load / save / clear）
+Kotlin  CredentialStoreModule.kt
+        ├─ 密钥：AndroidKeyStore 别名 lx_credential_key_v1
+        │        AES-256-GCM · 无填充 · setRandomizedEncryptionRequired(true) · 不可导出
+        │        （不绑定生物识别，不设置失效策略，保证车机常态可用）
+        └─ 落盘：SharedPreferences "credential_secure"
+                 value = base64(iv) + ":" + base64(ciphertext)
+```
+
+要点：
+
+- 密钥只存在于 Keystore 后端（硬件或 TEE），应用代码拿不到密钥字节，卸载应用即销毁，因此备份 APK 数据不再等于备份登录态。
+- 明文只在两处短暂存在：加密前的 JSON 字符串，以及 Rust 进程内存中的登录态（`rust-core/crates/music-source/src/*_auth.rs`）；Rust 侧不落盘凭据，加解密完全由 Kotlin 承担。
+- 版本门槛：`KeyGenParameterSpec` 需要 Android 6.0+，低于此 `getOrCreateKey()` 抛错；JS 侧 `isCredentialStoreAvailable()` 为假或调用异常时按“不可用”处理，登录功能停用，不影响播放与搜索。
+- 解密失败（密钥被轮换、恢复出厂、跨设备拷贝数据、GCM 校验不通过）统一返回 `null` → store 判定为未登录并清掉该键，不抛给 UI。
+- 日志侧约束：原生与 JS 的错误信息、面包屑只允许出现昵称与字段长度，禁止输出 cookie / `musickey` / `MUSIC_U` / `token`；调试用的 `login_probe` 同样只打印 `xxx.len=N` 与昵称。

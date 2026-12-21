@@ -3,7 +3,7 @@
 本页描述应用**实际运行时**的架构（以 `main` 分支当前代码为准）。如果你只想记住一件事，请记住下面这个分工：
 
 - **它仍然是一个标准的 LX Music Mobile（React Native 旧架构）应用**：UI、搜索、播放、歌词、同步主干都在 TypeScript + Android 原生模块里。
-- **Rust 以"能力模块"形态存在**：`src/rust/` 编译成 `liblx_music_core.so`，由 `LXMusicCoreModule` → `RustBridgeKotlin` → JNI 调用；另一个 `rust-core/` 工作区是下一代实现，尚未接线。
+- **Rust 以"能力模块"形态存在**：`src/rust/` 编译成 `liblx_music_core.so`，由 `LXMusicCoreModule` → `RustBridgeKotlin` → JNI 调用（播放器状态机 / 歌词 / 解码）；`rust-core/crates/android` 编译成 `liblx_music_android.so`，由 `RustSourceModule` → `MusicSourceBridge` → JNI 调用（原生音源 + 音乐平台账号登录），其播放器/歌词桥尚未接线。
 
 ## 1. 技术选型（已核实）
 

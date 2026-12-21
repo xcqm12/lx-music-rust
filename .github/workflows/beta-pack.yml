@@ -16,12 +16,34 @@ jobs:
       - name: Setup Env
         uses: ./.github/actions/setup
 
+      - name: Build Rust Cores
+        env:
+          NDK_VERSION: "26.1.10909125"
+        shell: bash
+        run: |
+          export ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            echo "NDK ${NDK_VERSION} not preinstalled on runner, installing via sdkmanager..."
+            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;${NDK_VERSION}" > /dev/null
+          fi
+          cargo install cargo-ndk
+
+          # 仓库不提交任何 .so（.gitignore 里有 *.so），两个原生库都必须在这里编出来：
+          # liblx_music_core.so   → cn.toside.music.mobile.RustBridge（播放器状态机 / 歌词 / 解码）
+          # liblx_music_android.so → com.lx.music.musicsource.MusicSourceBridge（原生音源 + 音乐平台账号登录）
+          cd src/rust
+          cargo ndk -t armeabi-v7a -t arm64-v8a -o ../../android/app/src/main/jniLibs build --release
+          cd ../../rust-core
+          cargo ndk -t armeabi-v7a -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p lx-music-android
+
       - name: Build Packages
         env:
           DISABLE_SVG: 1
+          GRADLE_OPTS: "-Xmx6144m -XX:MaxMetaspaceSize=2048m"
         shell: bash
         run: |
           cd android
+          chmod +x gradlew
           echo ${{ secrets.KEYSTORE_STORE_FILE_BASE64 }} | base64 --decode > app/${{ secrets.KEYSTORE_STORE_FILE }}
           ./gradlew assembleRelease -PMYAPP_UPLOAD_STORE_FILE='${{ secrets.KEYSTORE_STORE_FILE }}' -PMYAPP_UPLOAD_KEY_ALIAS='${{ secrets.KEYSTORE_KEY_ALIAS }}' -PMYAPP_UPLOAD_STORE_PASSWORD='${{ secrets.KEYSTORE_PASSWORD }}' -PMYAPP_UPLOAD_KEY_PASSWORD='${{ secrets.KEYSTORE_KEY_PASSWORD }}'
           rm -f app/${{ secrets.KEYSTORE_STORE_FILE }}

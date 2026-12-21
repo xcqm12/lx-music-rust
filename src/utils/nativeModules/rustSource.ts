@@ -180,41 +180,6 @@ export interface WyQrCheckResult {
   credential?: WyCredential
 }
 
-export interface QsCredential {
-  cookie: string
-  sessionid: string
-  nickname: string
-  avatar: string
-  userid: string
-  vip: boolean
-  createdAt: number
-  validatedAt: number
-}
-
-export interface QsLoginInfo {
-  userid: string
-  nickname: string
-  avatar: string
-  vip: boolean
-}
-
-export interface QsValidateResult {
-  credential: QsCredential
-  info: QsLoginInfo
-}
-
-export interface QsQrCreateResult {
-  key: string
-  url: string
-  expiresAt: number
-}
-
-export interface QsQrCheckResult {
-  status: QrStatus
-  message: string
-  credential?: QsCredential
-}
-
 interface Envelope<T> {
   ok: boolean
   data?: T
@@ -258,13 +223,6 @@ interface RustSourceNativeModule {
   wyValidate: () => Promise<string>
   wyQrCreate: () => Promise<string>
   wyQrCheck: (key: string) => Promise<string>
-  qsParseCookie: (cookie: string) => Promise<string>
-  qsSetCredential: (credentialJson: string) => Promise<string>
-  qsGetCredential: () => Promise<string>
-  qsClearCredential: () => Promise<string>
-  qsValidate: () => Promise<string>
-  qsQrCreate: () => Promise<string>
-  qsQrCheck: (key: string) => Promise<string>
 }
 
 type RustSourceMethod = Exclude<keyof RustSourceNativeModule, 'isAvailable'>
@@ -368,18 +326,3 @@ export const wyValidate = async() => callNative<WyValidateResult>('wyValidate')
 export const wyQrCreate = async() => callNative<WyQrCreateResult>('wyQrCreate')
 
 export const wyQrCheck = async(key: string) => callNative<WyQrCheckResult>('wyQrCheck', key)
-
-export const qsParseCookie = async(cookie: string) => callNative<QsCredential>('qsParseCookie', cookie)
-
-export const qsSetCredential = async(credential: QsCredential) =>
-  callNative<QsCredential>('qsSetCredential', JSON.stringify(credential))
-
-export const qsGetCredential = async() => (await callNative<QsCredential | null>('qsGetCredential')) ?? null
-
-export const qsClearCredential = async() => callNative<boolean>('qsClearCredential')
-
-export const qsValidate = async() => callNative<QsValidateResult>('qsValidate')
-
-export const qsQrCreate = async() => callNative<QsQrCreateResult>('qsQrCreate')
-
-export const qsQrCheck = async(key: string) => callNative<QsQrCheckResult>('qsQrCheck', key)

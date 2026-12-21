@@ -1,6 +1,6 @@
 import { NativeModules } from 'react-native'
 
-export type CredentialKey = 'tx' | 'kg' | 'kw' | 'wy' | 'qs'
+export type CredentialKey = 'tx' | 'kg' | 'kw' | 'wy'
 
 interface CredentialStoreNativeModule {
   load: (key: string) => Promise<string | null>
