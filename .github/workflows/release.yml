@@ -19,6 +19,28 @@ jobs:
       - name: Setup Env
         uses: ./.github/actions/setup
 
+      # main 仍有 100+ 条存量类型错误，全量 tsc 无法作为门禁；这里只拦“引用了未声明的变量名”
+      # （TS2304 / TS2552）。这类错误必然是缺陷，而 Babel 转译不做类型检查，会一路进安装包
+      # （issue #21：1.9.4(85) 的检查更新必崩，tsc 对该源码正好报 TS2304）
+      - name: Type check (undeclared names only)
+        shell: bash
+        run: |
+          TSC_EXIT=0
+          node node_modules/typescript/bin/tsc --noEmit --pretty false > tsc.log || TSC_EXIT=$?
+          # 0 = 通过；1 / 2 = 有类型错误（存量错误不拦截）；其他退出码说明 tsc 自身异常，不能放过
+          if [ "$TSC_EXIT" -ne 0 ] && [ "$TSC_EXIT" -ne 1 ] && [ "$TSC_EXIT" -ne 2 ]; then
+            echo "::error::tsc exited with code ${TSC_EXIT}"
+            tail -n 20 tsc.log
+            exit 1
+          fi
+          UNDECLARED="$(grep -E 'error TS(2304|2552):' tsc.log || true)"
+          if [ -n "$UNDECLARED" ]; then
+            echo "$UNDECLARED"
+            echo "::error::Type check failed: referenced undeclared names (see lines above)"
+            exit 1
+          fi
+          echo "No undeclared-name errors. Total tsc diagnostics (not gated): $(grep -c 'error TS' tsc.log || true)"
+
       # 可选：用 secrets 覆盖仓库内已提交的混淆上报凭证（不设则用已提交文件）
       # LX_REPORT_RELAY 为 JSON：{"host","port","user","key","hostKeySha256"}
       - name: Regenerate obfuscated report credentials (optional override)
@@ -54,13 +76,18 @@ jobs:
           
           cargo install cargo-ndk
 
-          # app 内声明 JNI 符号的是 cn.toside.music.mobile.RustBridge（对应 src/rust 的导出），
-          # 必须编译 src/rust；rust-core 的符号（com_lx_music_core_RustCoreBridge_*）无 Kotlin 声明
-          # 只编译 ARM 双架构（与 gradle.properties 一致，x86* 不再进发布包）
+          # 1) src/rust -> liblx_music_core.so（cn.toside.music.mobile.RustBridge：播放器状态机/歌词/音频）
+          #    只编译 ARM 双架构（与 gradle.properties 一致，x86* 不再进发布包）
           cd src/rust
           cargo ndk -t armeabi-v7a -t arm64-v8a -o ../../android/app/src/main/jniLibs build --release
 
-          cd ../../android
+          # 2) rust-core -> liblx_music_android.so（com.lx.music.musicsource.MusicSourceBridge：
+          #    五源原生搜索/播放地址/歌词/封面与账号登录）。--no-default-features 只编 music-source，
+          #    不编尚未接线的 player/lyric（避免 CPAL 体积与 Android 5 兼容风险）
+          cd ../rust-core
+          cargo ndk -t armeabi-v7a -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p lx-music-android --no-default-features
+
+          cd ../android
           chmod +x gradlew
           if [ -n "${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}" ] && [ -n "${{ secrets.KEYSTORE_STORE_FILE }}" ]; then
             echo "${{ secrets.KEYSTORE_STORE_FILE_BASE64 }}" | base64 --decode > app/${{ secrets.KEYSTORE_STORE_FILE }}
@@ -84,6 +111,21 @@ jobs:
             echo "::error::Release APK 使用了 debug 签名（secrets 缺失导致回退），拒绝发布"
             exit 1
           fi
+
+      # 防原生库静默缺失：Rust 原生源依赖 liblx_music_android.so，src/rust 依赖 liblx_music_core.so
+      - name: Verify native libraries packaged
+        shell: bash
+        run: |
+          for abi in armeabi-v7a arm64-v8a; do
+            APK="$(ls android/app/build/outputs/apk/release/*-${abi}.apk | head -1)"
+            for lib in liblx_music_core.so liblx_music_android.so; do
+              if ! unzip -l "$APK" | grep -q "lib/${abi}/${lib}"; then
+                echo "::error::${APK} 缺少 lib/${abi}/${lib}"
+                exit 1
+              fi
+            done
+          done
+          echo "native libs OK: arm64-v8a + armeabi-v7a (core + android)"
 
       # Push tag to GitHub if package.json version's tag is not tagged
       - name: Get package version

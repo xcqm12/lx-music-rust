@@ -6,6 +6,23 @@ Project versioning adheres to [Semantic Versioning](http://semver.org/).
 Commit convention is based on [Conventional Commits](http://conventionalcommits.org/).
 Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 
+## 1.9.4 (90) - 2026-12-24
+
+Rust 原生音源正式接入 + Android 5+ 车机适配 + issue 修复（版本号仍与上游保持一致）。
+
+### 新增
+
+- **Rust 原生音源接入**：`rust-core` 五源（酷我/酷狗/QQ/网易云/咪咕）编译为 `liblx_music_android.so` 并随 APK 发布，默认启用 Rust 原生搜索/播放地址/歌词/封面与账号登录（QQ/网易云/酷狗扫码、酷我 Cookie）；原生库缺失时自动回退 JS 音源。发布流程新增原生库存在性校验，防止再次静默漏打包
+- **Android 5.x 凭据兼容**：Android API 21/22 没有 Keystore AES-GCM，`CredentialStore` 回退为设备信息派生密钥的 AES-256-GCM 加密存储，登录态在 Android 5 车机上也能保存
+
+### 修复
+
+- **issue #33**：本地歌曲匹配不到在线源时封面/歌词请求的 `source not found` 未处理拒绝已捕获，不再触发自动上报
+- **issue #32**：系统/用户强杀（`SIGNALED`，native crash 走 `REASON_CRASH_NATIVE`）归为良性退出，不再误报为原生崩溃；同时补齐升级安装/系统冻结/包状态变化的原因码归类（#20）
+- **issue #24/#28**：息屏休眠期间 `SurfaceControl.nativeCreate` 阻塞不再被主线程看门狗误报为疑似 ANR
+- **issue #20/#21 跟进**：自动上报标题按原生报告实际内容命名（进程退出原因/疑似 ANR/堆栈首行），检查更新异常统一兜底不再成为未处理拒绝；发布前拦截 TS2304/TS2552 未声明变量错误
+- **设置页稳定性**：设置分类列表关闭 `removeClippedSubviews`，降低低内存车机切换设置项时列表原生崩溃风险
+
 ## 1.9.4-preview.3 - 2026-12-04（预览版，版本号仍为 1.9.4）
 
 修复软件更新体验与错误日志清空问题。

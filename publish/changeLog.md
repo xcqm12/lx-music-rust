@@ -1,3 +1,20 @@
+Rust 原生音源正式接入 + Android 5+ 车机适配 + issue 修复（版本 1.9.4，versionCode 90）。
+
+### 新增
+
+- **Rust 原生音源接入**：rust-core 五源（酷我/酷狗/QQ/网易云/咪咕）编译为 liblx_music_android.so 并随 APK 发布，默认启用 Rust 原生搜索/播放地址/歌词/封面与账号登录（扫码/Cookie）；原生库缺失自动回退 JS 音源
+- **Android 5.x 凭据兼容**：API 21/22 使用设备派生密钥的 AES-256-GCM 回退存储，Android 5 车机也能保存登录态
+
+### 修复
+
+- **issue #33**：本地歌曲无在线源匹配时 source not found 未处理拒绝已捕获
+- **issue #32**：SIGNALED（系统/用户强杀）归为良性退出不再误报原生崩溃；补齐升级/系统冻结等原因码归类
+- **issue #24/#28**：息屏期间 SurfaceControl.nativeCreate 阻塞不再被看门狗误报疑似 ANR
+- **#20/#21 跟进**：上报标题按原生报告实际内容命名；检查更新异常兜底；发布前拦截未声明变量类型错误
+- **设置页稳定性**：设置分类列表关闭 removeClippedSubviews
+
+---
+
 同步上游 lx-music-mobile v1.9.4，正式版版本号自此与上游保持一致（fork 自身的修复以预览版发布）。
 
 ### 同步上游

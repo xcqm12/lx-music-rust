@@ -174,6 +174,10 @@ const handleRestorePlay = async(restorePlayInfo: LX.Player.SavedPlayInfo) => {
     ) return
     setMusicInfo({ pic: url })
     global.app_event.picUpdated()
+  }).catch((err) => {
+    // 本地歌曲匹配不到在线源时 getOtherSourceByLocal 会抛 source not found（issue #33），
+    // 拿不到封面不影响播放，不能成为未处理拒绝
+    console.log('get pic failed:', err)
   })
 
   void getLyricInfo({ musicInfo }).then((lyricInfo) => {
@@ -206,6 +210,9 @@ const debouncePlay = debounceBackgroundTimer((musicInfo: LX.Player.PlayMusic) =>
       playerState.loadErrorPicUrl == url) return
     setMusicInfo({ pic: url })
     global.app_event.picUpdated()
+  }).catch((err) => {
+    // 同 handleRestorePlay：本地歌曲无匹配在线源时静默忽略封面失败（issue #33）
+    console.log('get pic failed:', err)
   })
 
   void getLyricInfo({ musicInfo }).then((lyricInfo) => {

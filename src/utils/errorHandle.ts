@@ -52,6 +52,8 @@ const NETWORK_REJECTION_PATTERNS = [
   'Missing auth code',
   // 播放队列耗尽时的复位请求（issue #25），无下一曲可跳
   'There is no tracks left to play',
+  // 本地歌曲在在线源中找不到匹配（issue #33），图片/歌词缺失不应触发自动上报
+  'source not found',
 ]
 
 const isNetworkRejection = (text: string) => NETWORK_REJECTION_PATTERNS.some(p => text.includes(p))

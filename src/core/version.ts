@@ -6,12 +6,13 @@ import { getIgnoreVersion, getIgnoreVersionFailTipTime, saveIgnoreVersion, saveI
 import { showVersionModal } from '@/navigation'
 import { Navigation } from 'react-native-navigation'
 import { toast } from '@/utils/tools'
+import { log } from '@/utils/log'
 import { versionCode as localVersionCode } from '../../package.json'
 
 // 导出给更新窗口兜底显示：检查尚未完成/失败时窗口也不空白
 export const localVersionInfo = {
   version: '1.9.4',
-  desc: '修复应用内更新可能被引向旧版本的问题，并减少错误日志误报（版本号仍与上游一致）。\n\n【修复】\n- 检查更新：jsDelivr 镜像固定读取 main 分支的版本清单，并忽略不带 versionCode 的旧清单——不再被提示去安装旧的 1.9.7 预览版\n- 无损音乐预检误判：曲末预检下一曲（HEAD 请求）不再做体积限制，>8MB 的无损/高码率歌曲不再被误判为"响应过大"，也不再触发无谓的 URL 刷新（issue #26）\n- 播放队列末尾复位时 skipToNext 的 queue_exhausted 拒绝不再作为错误记录（issue #25）\n- 同步功能开启但本机缺少授权码时不再产生未处理拒绝（issue #27）\n- 以上均减少"设置-错误日志"误报，避免自动上报刷屏',
+  desc: 'Rust 原生音源正式接入并适配 Android 5+ 车机，修复多项 issue（版本号仍与上游一致，versionCode 90）。\n\n【新增/优化】\n- Rust 原生音源：rust-core 五源（酷我/酷狗/QQ/网易云/咪咕）编译为 liblx_music_android.so 并随 APK 发布，默认启用 Rust 原生搜索/播放地址/歌词/封面与账号登录（扫码/Cookie），JS 层自动回退\n- Android 5.x 适配：凭据加密存储在 API 21/22 上使用设备派生 AES-GCM 回退，不再因 Keystore 要求 Android 6+ 而无法保存登录态\n\n【修复】\n- 本地歌曲匹配不到在线源时封面/歌词失败不再产生 source not found 未处理拒绝（issue #33）\n- 进程被系统/用户强杀（SIGNALED）不再误报为原生崩溃（issue #32）；升级安装/系统冻结等良性退出不再落盘为崩溃\n- 息屏休眠期间不再把 SurfaceControl.nativeCreate 阻塞误报为疑似 ANR（issue #24/#28）\n- 检查更新/错误上报标题与良性退出归类的 #20/#21 跟进修复；设置项列表关闭 removeClippedSubviews',
   history: [
     {
       version: '1.9.3',
@@ -60,9 +61,9 @@ export const resetModalVisible = () => {
 
 const CHECK_TIMEOUT = 20000
 
-const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('check update timeout')), ms)
+const withTimeout = async<T>(promise: Promise<T>, ms: number): Promise<T> => {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => { reject(new Error('check update timeout')) }, ms)
     promise.then(
       value => { clearTimeout(timer); resolve(value) },
       err => { clearTimeout(timer); reject(err) },
@@ -72,10 +73,20 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> => {
 
 let checkingPromise: Promise<void> | null = null
 
-// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态
+// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态。
+// 调用方都以 `void checkUpdate()` 使用，检查过程中的异常若冒泡会成为未处理拒绝并触发自动上报
+// （issue #21）；这里统一兜底，并保证离开 checking 状态，不让界面停在“正在检查更新”
 export const checkUpdate = async() => {
   if (checkingPromise) return checkingPromise
-  checkingPromise = doCheckUpdate().finally(() => { checkingPromise = null })
+  checkingPromise = doCheckUpdate()
+    .catch(err => {
+      log.warn('check update failed:', err)
+      // 状态已更新说明异常发生在收尾（忽略版本/提示），不覆盖已有的检查结果
+      if (versionState.versionInfo.status == 'checking') {
+        versionActions.setVersionInfo({ status: 'error', isUnknown: true, isLatest: false, newVersion: { ...localVersionInfo } })
+      }
+    })
+    .finally(() => { checkingPromise = null })
   return checkingPromise
 }
 
