@@ -109,7 +109,9 @@ export const getPosition = async() => TrackPlayer.getPosition()
 export const getDuration = async() => TrackPlayer.getDuration()
 export const setStop = async() => {
   await TrackPlayer.stop()
-  if (!isEmpty()) await TrackPlayer.skipToNext()
+  // 队列已到末尾或原生队列未就绪时 skipToNext 会以 queue_exhausted 拒绝（issue #25），
+  // 属预期行为，这里只负责复位，不需要把拒绝抛给调用方（多处 void setStop() 不接收）
+  await TrackPlayer.skipToNext().catch(() => {})
 }
 export const setLoop = async(loop: boolean) => TrackPlayer.setRepeatMode(loop ? RepeatMode.Off : RepeatMode.Track)
 

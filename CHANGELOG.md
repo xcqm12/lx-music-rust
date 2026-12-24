@@ -6,6 +6,26 @@ Project versioning adheres to [Semantic Versioning](http://semver.org/).
 Commit convention is based on [Conventional Commits](http://conventionalcommits.org/).
 Change log format is based on [Keep a Changelog](http://keepachangelog.com/).
 
+## [1.9.8](https://github.com/xcqm12/lx-music-rust/compare/v1.9.7...v1.9.8) - 2026-12-24
+
+修复设置页相关闪退/未处理拒绝，并优化软件更新与错误日志体验。
+
+### 修复
+
+- **设置-软件更新**：更新检查改为 4 个镜像并行（单源 8s、总 20s 兜底），不再长时间卡在「正在检查更新」；更新窗口在检查未完成/失败时用本地版本信息兜底，不再空白；返回键关闭后再次打开无反应修复
+- **设置-其他-错误日志**：清空后弹窗不刷新、旧日志残留修复；读取/清空异常兜底
+- **设置-数据同步**：开启/关闭/输入授权码时连接同步服务的拒绝补 catch，`Missing auth code` / `Connect service failed` 不再成为未处理拒绝触发自动上报（#19/#27/#34）
+- **设置页闪退隐患**：左侧设置分类列表关闭 RN Android `removeClippedSubviews`，避免低内存车机切换设置项时触发列表原生崩溃
+- **本地歌曲封面/歌词**：匹配不到在线源时 `source not found` 已捕获，不再成为未处理拒绝（#33）
+- **无损音乐预检误判**：`checkUrl` 的 HEAD 预检不再按 content-length 应用响应体上限（#26）
+- **播放队列末尾复位**：`setStop` 的 `skipToNext` 拒绝兜底捕获，不再产生 `There is no tracks left to play`（#25）
+- **良性退出不再误报崩溃**：EXIT_SELF / USER_REQUESTED / USER_STOPPED / killDueToPackageUpdate 不再落盘为崩溃报告（#19/#31）
+- **设置迁移**：已保存配置此前不会执行版本迁移（2.0→2.1 关闭音频卸载等），补齐迁移入口
+
+### 优化
+
+- 设置-软件更新版本清单改读 `lx-music-rust-old` 分支并支持可选 tag，避免读到 main 分支旧版本号或被 jsDelivr 解析到旧 tag
+
 ## [1.9.7](https://github.com/xcqm12/lx-music-rust/compare/v1.9.6...v1.9.7) - 2026-11-27
 
 修复无损音乐播放被响应上限误伤（#17）+ 上报标题可分诊（#18）。

@@ -6,11 +6,17 @@ import { getIgnoreVersion, getIgnoreVersionFailTipTime, saveIgnoreVersion, saveI
 import { showVersionModal } from '@/navigation'
 import { Navigation } from 'react-native-navigation'
 import { toast } from '@/utils/tools'
+import { versionCode as localVersionCode } from '../../package.json'
 
-const localVersionInfo = {
-  version: '1.9.7',
-  desc: '修复无损音乐播放被响应上限误伤（issue #17）+ 上报标题可分诊。\n\n【修复】\n- 单响应上限按类型分流：文本/JSON 维持 8MB（防 OOM），二进制（音频/歌词）放宽到 64MB——FLAC/Hi-Res 单文件 20MB+ 属合法音频，不再被误判为异常响应，无损播放恢复\n- 补齐二进制路径读后校验（此前仅声明长度检查）\n- 手动上传仅含运行信息时，issue 标题改为「仅运行记录（无 ERROR/崩溃详情）」，便于分诊（替代含糊的「未知错误」）',
+// 导出给更新窗口兜底显示：检查尚未完成/失败时窗口也不空白
+export const localVersionInfo = {
+  version: '1.9.8',
+  desc: '修复设置相关闪退/未处理拒绝 + 软件更新与错误日志体验（issue #19/#25/#26/#27/#31/#33/#34）。\n\n【修复】\n- 设置-软件更新：检查更新改 4 个镜像并行（单源 8s、总 20s 兜底），不再长时间卡在「正在检查更新」；更新窗口空白/打开无反应修复，检查未完成时用本地版本兜底显示\n- 设置-其他-错误日志：清空后弹窗不刷新（旧日志残留）修复；读取/清空异常兜底\n- 设置-数据同步：连接同步服务失败（Missing auth code / Connect service failed）不再作为未处理拒绝触发自动上报\n- 设置页左侧列表关闭 removeClippedSubviews，车机切换设置项不再触发列表原生崩溃\n- 本地歌曲匹配不到在线源（source not found）时封面/歌词缺失不再产生未处理拒绝\n- 无损音乐预检（HEAD 请求）不再按响应体大小误判（#26）；队列末尾复位不再报未处理拒绝（#25）\n- 良性退出（主动退出/升级安装）不再落盘为「原生崩溃」误报（#19/#31）\n- 已保存配置未执行版本迁移（音频卸载关闭等）修复',
   history: [
+    {
+      version: '1.9.7',
+      desc: '修复无损音乐播放被响应上限误伤（issue #17）+ 上报标题可分诊。\n\n【修复】\n- 单响应上限按类型分流：文本/JSON 维持 8MB（防 OOM），二进制（音频/歌词）放宽到 64MB——FLAC/Hi-Res 单文件 20MB+ 属合法音频，不再被误判为异常响应，无损播放恢复\n- 补齐二进制路径读后校验（此前仅声明长度检查）\n- 手动上传仅含运行信息时，issue 标题改为「仅运行记录（无 ERROR/崩溃详情）」，便于分诊（替代含糊的「未知错误」）',
+    },
     {
       version: '1.9.6',
       desc: '自动上报二次治理：网络类错误不再刷屏 issue。\n\n【修复】\n- 断网/弱网产生的未处理 Promise 拒绝（请求超时/无法连接到服务器等）记为警告，不再触发自动上报——一次断网不再产生十几条相同错误刷爆日志和 issue\n- 相同的未处理拒绝 30 秒内只记一条，重复以 +N 计数标注\n- 上报增加「无新错误」闸门：上次上报后没有新 ERROR 时，启动检查不再重复上报陈旧日志\n- 修复本地化时间戳被带进 issue 标题的问题',
@@ -50,6 +56,10 @@ export const showModal = () => {
   if (versionState.showModal) return
   versionActions.setVisibleModal(true)
   showVersionModal()
+  // 首次检查尚未完成（newVersion 为空）或上次检查失败时，打开窗口自动重查：
+  // 否则窗口只有标题没有内容（用户看到的是“空白”）
+  const info = versionState.versionInfo
+  if (!info.newVersion || info.isUnknown) void checkUpdate()
 }
 
 export const hideModal = (componentId: string) => {
@@ -58,58 +68,95 @@ export const hideModal = (componentId: string) => {
   void Navigation.dismissOverlay(componentId)
 }
 
+// overlay 被返回键/系统手势关闭时不会走 hideModal，若不重置标志，
+// 后续 showModal() 会直接 return，表现为「点打开更新窗口没反应」
+export const resetModalVisible = () => {
+  versionActions.setVisibleModal(false)
+}
+
+const CHECK_TIMEOUT = 20000
+
+const withTimeout = async<T>(promise: Promise<T>, ms: number): Promise<T> => {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { reject(new Error('check update timeout')) }, ms)
+    promise.then(
+      value => { clearTimeout(timer); resolve(value) },
+      err => { clearTimeout(timer); reject(err) },
+    )
+  })
+}
+
+let checkingPromise: Promise<void> | null = null
+
+// 并发去重：设置页/弹窗可能同时触发检查，避免多轮请求互相覆盖状态
 export const checkUpdate = async() => {
+  if (checkingPromise) return checkingPromise
+  checkingPromise = doCheckUpdate().finally(() => { checkingPromise = null })
+  return checkingPromise
+}
+
+const doCheckUpdate = async() => {
   versionActions.setVersionInfo({ status: 'checking' })
   let versionInfo: InitState['versionInfo'] = { ...versionState.versionInfo }
+  let remoteVersionCode: number | undefined
+  let fetched = false
   try {
-    const { version: remoteVersion, desc, history } = await getVersionInfo()
+    // 兜底超时：即使底层请求异常挂起，也必须离开 checking 状态，不能卡住界面
+    const info = await withTimeout(getVersionInfo(), CHECK_TIMEOUT)
+    remoteVersionCode = info.versionCode
     versionInfo.newVersion = {
-      version: remoteVersion,
-      desc,
-      history,
+      version: info.version,
+      tag: info.tag,
+      desc: info.desc,
+      history: info.history ?? [],
     }
+    fetched = true
   } catch (err) {
-    versionInfo.newVersion = {
-      version: '0.0.0',
-      desc: '',
-      history: [],
-    }
+    console.log('check update failed:', err)
   }
 
-  if (versionInfo.newVersion.version == '0.0.0') {
+  if (!fetched) {
+    versionInfo.isLatest = false
     versionInfo.isUnknown = true
     versionInfo.status = 'error'
+    // 失败时也用本地信息填充，保证窗口有内容可看，而不是空白
     versionInfo.newVersion = { ...localVersionInfo }
   } else {
     versionInfo.status = 'idle'
     versionInfo.isUnknown = false
-    if (compareVer(versionInfo.version, versionInfo.newVersion.version) != -1) {
-      versionInfo.isLatest = true
-      versionInfo.newVersion = { ...localVersionInfo }
-    }
+    // 以 versionCode 判定更新；远端未提供 versionCode 时回退到版本号比较
+    const isRemoteNewer = remoteVersionCode != null
+      ? remoteVersionCode > localVersionCode
+      : compareVer(versionInfo.version, versionInfo.newVersion!.version) == -1
+    // 每次检查都必须显式设置，否则此前“已是最新”的状态会一直保留（有更新也不提示）
+    versionInfo.isLatest = !isRemoteNewer
+    if (!isRemoteNewer) versionInfo.newVersion = { ...localVersionInfo }
   }
 
   versionActions.setVersionInfo(versionInfo)
 
+  const newVersionKey = versionInfo.newVersion?.tag ?? versionInfo.newVersion?.version ?? ''
   if (!versionInfo.isLatest) {
     if (versionInfo.isUnknown) {
       const time = await getIgnoreVersionFailTipTime()
       if (Date.now() - time < 7 * 86400000) return
       saveIgnoreVersionFailTipTime(Date.now())
       toast(global.i18n.t('version_tip_unknown'))
-    } else if (versionInfo.newVersion.version != await getIgnoreVersion()) {
+    } else if (newVersionKey != await getIgnoreVersion()) {
       showModal()
     }
   }
 }
 
 export const downloadUpdate = () => {
+  const newVersion = versionState.versionInfo.newVersion
+  if (!newVersion) return
   versionActions.setVersionInfo({ status: 'downloading' })
   versionActions.setProgress({ total: 0, current: 0 })
 
-  downloadNewVersion(versionState.versionInfo.newVersion!.version, (total: number, current: number) => {
+  downloadNewVersion(newVersion.version, (total: number, current: number) => {
     versionActions.setProgress({ total, current })
-  }).then(() => {
+  }, newVersion.tag).then(() => {
     versionActions.setVersionInfo({ status: 'downloaded' })
   }).catch(() => {
     versionActions.setVersionInfo({ status: 'error' })

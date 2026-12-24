@@ -1,7 +1,7 @@
 import { storageDataPrefix, storageDataPrefixOld } from '@/config/constant'
 import defaultSetting from '@/config/defaultSetting'
 import { getData, removeData, saveData } from '@/plugins/storage'
-import migrateSetting from './migrateSetting'
+import { migrateOldSetting, migrateSetting } from './migrateSetting'
 import settingState from '@/store/setting/state'
 import { migrateMetaData, migrateListData } from './migrate'
 import { exitApp, tipDialog } from '@/utils/tools'
@@ -81,10 +81,14 @@ export const initSetting = async() => {
 
 
   // try migrate setting before v1
-  if (!setting) {
+  if (setting) {
+    // 已存在的配置也要执行版本迁移（如 2.0 -> 2.1 关闭音频卸载），
+    // 此前只迁移 v1 旧配置，老用户升级后存量配置从未迁移
+    setting = migrateSetting(setting)
+  } else {
     const config = await getData<{ setting?: any }>(storageDataPrefixOld.setting)
     if (config != null) {
-      setting = migrateSetting(config)
+      setting = migrateOldSetting(config)
       try {
         await migrateListData()
         await migrateMetaData()

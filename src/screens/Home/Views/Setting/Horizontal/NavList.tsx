@@ -81,7 +81,9 @@ export default ({ onChangeId }: {
       maxToRenderPerBatch={9}
       // updateCellsBatchingPeriod={80}
       windowSize={9}
-      removeClippedSubviews={true}
+      // RN Android 的 removeClippedSubviews 在切换设置项频繁重绘列表时易触发原生崩溃，
+      // 设置项数量固定且很少，关闭裁剪不影响内存
+      removeClippedSubviews={false}
       initialNumToRender={18}
       renderItem={renderItem}
       keyExtractor={getkey}
