@@ -84,7 +84,7 @@ jobs:
           # 2) rust-core -> liblx_music_android.so（com.lx.music.musicsource.MusicSourceBridge：
           #    五源原生搜索/播放地址/歌词/封面与账号登录）。--no-default-features 只编 music-source，
           #    不编尚未接线的 player/lyric（避免 CPAL 体积与 Android 5 兼容风险）
-          cd ../rust-core
+          cd ../../rust-core
           cargo ndk -t armeabi-v7a -t arm64-v8a -o ../android/app/src/main/jniLibs build --release -p lx-music-android --no-default-features
 
           cd ../android
